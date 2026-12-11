@@ -26,6 +26,7 @@ const (
 	MessageMax   = 1500             // characters
 	ReplyMax     = 2000             // characters
 	Grace        = 10 * time.Minute // a read message or collected reply lingers this long, then goes
+	KeepFor      = 24 * time.Hour   // a message I pin (to answer later) lasts this long after I read it
 	UnreadTTL    = 14 * 24 * time.Hour
 	TombstoneTTL = 30 * 24 * time.Hour
 )
@@ -36,6 +37,7 @@ var (
 	ErrGone     = errors.New("that message was already read and deleted")
 	ErrNotRead  = errors.New("read the message before replying")
 	ErrTooLate  = errors.New("the reply was already collected")
+	ErrUnread   = errors.New("read the message before keeping it")
 )
 
 const dropSchema = `
@@ -47,7 +49,8 @@ CREATE TABLE IF NOT EXISTS drops (
 	read_at      INTEGER,
 	reply        TEXT,                    -- NULL once collected
 	replied_at   INTEGER,
-	collected_at INTEGER
+	collected_at INTEGER,
+	kept_until   INTEGER                  -- set when I pin a read message: its text lasts until then
 );
 `
 
@@ -66,6 +69,11 @@ func OpenStore(path string) (*Store, error) {
 	if _, err := db.Exec(dropSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("create portfolio schema: %w", err)
+	}
+	// databases made before pinning existed lack the column
+	if _, err := db.Exec(`ALTER TABLE drops ADD COLUMN kept_until INTEGER`); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+		db.Close()
+		return nil, fmt.Errorf("add kept_until: %w", err)
 	}
 	return &Store{db: db}, nil
 }
@@ -96,7 +104,7 @@ func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		sql  string
 		args []any
 	}{
-		{`UPDATE drops SET body = NULL WHERE body IS NOT NULL AND read_at <= ?`, []any{grace}},
+		{`UPDATE drops SET body = NULL WHERE body IS NOT NULL AND read_at <= ? AND COALESCE(kept_until, 0) <= ?`, []any{grace, n}},
 		{`UPDATE drops SET reply = NULL WHERE reply IS NOT NULL AND collected_at <= ?`, []any{grace}},
 		{`DELETE FROM drops WHERE read_at IS NULL AND created_at <= ?`, []any{unread}},
 		{`DELETE FROM drops WHERE reply IS NOT NULL AND collected_at IS NULL AND replied_at <= ?`, []any{unread}},
@@ -196,13 +204,14 @@ type Summary struct {
 	CreatedAt int64  `json:"created_at"`
 	State     string `json:"state"`
 	Chars     int    `json:"chars,omitempty"`
+	KeptUntil *int64 `json:"kept_until,omitempty"` // only while the text is still there
 }
 
 func (s *Store) List(ctx context.Context, now time.Time) ([]Summary, error) {
 	out := []Summary{}
 	err := s.tx(ctx, now, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `
-			SELECT id, created_at, COALESCE(length(body), 0),
+			SELECT id, created_at, COALESCE(length(body), 0), CASE WHEN body IS NOT NULL THEN kept_until END,
 			       CASE WHEN read_at IS NULL THEN 'unread'
 			            WHEN replied_at IS NULL THEN 'read'
 			            WHEN collected_at IS NULL THEN 'replied'
@@ -214,9 +223,11 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Summary, error) {
 		defer rows.Close()
 		for rows.Next() {
 			var m Summary
-			if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Chars, &m.State); err != nil {
+			var kept sql.NullInt64
+			if err := rows.Scan(&m.ID, &m.CreatedAt, &m.Chars, &kept, &m.State); err != nil {
 				return err
 			}
+			m.KeptUntil = ptr(kept)
 			out = append(out, m)
 		}
 		return rows.Err()
@@ -224,12 +235,15 @@ func (s *Store) List(ctx context.Context, now time.Time) ([]Summary, error) {
 	return out, err
 }
 
-// Read hands me a message's text and starts its deletion clock.
-func (s *Store) Read(ctx context.Context, id int64, now time.Time) (string, error) {
+// Read hands me a message's text and starts its deletion clock. It also says when the
+// text will be deleted.
+func (s *Store) Read(ctx context.Context, id int64, now time.Time) (string, time.Time, error) {
 	var body string
+	var gone time.Time
 	err := s.tx(ctx, now, func(tx *sql.Tx) error {
 		var b sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT body FROM drops WHERE id = ?`, id).Scan(&b)
+		var readAt, kept sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT body, read_at, kept_until FROM drops WHERE id = ?`, id).Scan(&b, &readAt, &kept)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -240,10 +254,40 @@ func (s *Store) Read(ctx context.Context, id int64, now time.Time) (string, erro
 			return ErrGone
 		}
 		body = b.String
-		_, err = tx.ExecContext(ctx, `UPDATE drops SET read_at = COALESCE(read_at, ?) WHERE id = ?`, now.Unix(), id)
+		first := now.Unix()
+		if readAt.Valid {
+			first = readAt.Int64
+		}
+		gone = time.Unix(max(first+int64(Grace.Seconds()), kept.Int64), 0)
+		_, err = tx.ExecContext(ctx, `UPDATE drops SET read_at = ? WHERE id = ?`, first, id)
 		return err
 	})
-	return body, err
+	return body, gone, err
+}
+
+// Keep pins a read message so its text lasts KeepFor after the first read instead of
+// Grace: time to answer a real lead. It cannot bring back text that is already gone.
+func (s *Store) Keep(ctx context.Context, id int64, now time.Time) (time.Time, error) {
+	var until int64
+	err := s.tx(ctx, now, func(tx *sql.Tx) error {
+		var b sql.NullString
+		var readAt sql.NullInt64
+		err := tx.QueryRowContext(ctx, `SELECT body, read_at FROM drops WHERE id = ?`, id).Scan(&b, &readAt)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return err
+		case !readAt.Valid:
+			return ErrUnread
+		case !b.Valid:
+			return ErrGone
+		}
+		until = readAt.Int64 + int64(KeepFor.Seconds())
+		_, err = tx.ExecContext(ctx, `UPDATE drops SET kept_until = ? WHERE id = ?`, until, id)
+		return err
+	})
+	return time.Unix(until, 0), err
 }
 
 // Reply attaches my answer. It can be changed until the visitor collects it.

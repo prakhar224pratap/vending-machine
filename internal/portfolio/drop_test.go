@@ -337,3 +337,52 @@ func TestPairingPutsTheKeyOnAPhoneOnce(t *testing.T) {
 		t.Fatalf("an expired code worked: %d", code)
 	}
 }
+
+func TestKeepPinsAMessageForADay(t *testing.T) {
+	d := newDropHarness(t)
+	d.send("1.1.1.1", "a real lead, call me")
+	d.send("2.2.2.2", "just saying hi")
+	_, inbox := d.do("GET", "/portfolio/admin/drops", "", nil, true)
+	ids := []string{}
+	for _, m := range inbox["drops"].([]any) {
+		ids = append(ids, fmt.Sprintf("/portfolio/admin/drops/%d", int64(m.(map[string]any)["id"].(float64))))
+	}
+	lead, hi := ids[0], ids[1]
+
+	if code, _ := d.do("POST", lead+"/keep", "", nil, true); code != 409 {
+		t.Fatalf("keep before read: %d", code)
+	}
+	_, read := d.do("POST", lead+"/read", "", nil, true)
+	if read["deleted_in_s"] != float64(Grace.Seconds()) {
+		t.Fatalf("unpinned read: %v", read)
+	}
+	d.do("POST", hi+"/read", "", nil, true)
+	d.now = d.now.Add(5 * time.Minute)
+	code, kept := d.do("POST", lead+"/keep", "", nil, true)
+	if code != 200 || kept["kept_until"] != float64(d.now.Add(-5*time.Minute).Add(KeepFor).Unix()) {
+		t.Fatalf("keep: %d %v (it lasts a day from the first read, not from the pin)", code, kept)
+	}
+	if code, _ := d.do("POST", lead+"/keep", "", nil, false); code != 401 {
+		t.Fatalf("keep without a key: %d", code)
+	}
+
+	d.now = d.now.Add(time.Hour)
+	if code, again := d.do("POST", lead+"/read", "", nil, true); code != 200 || again["message"] != "a real lead, call me" {
+		t.Fatalf("pinned message after an hour: %d %v", code, again)
+	}
+	if code, _ := d.do("POST", hi+"/read", "", nil, true); code != 409 {
+		t.Fatalf("unpinned message should be gone after the grace period: %d", code)
+	}
+	if code, _ := d.do("POST", hi+"/keep", "", nil, true); code != 409 {
+		t.Fatalf("keep cannot bring text back: %d", code)
+	}
+	_, inbox = d.do("GET", "/portfolio/admin/drops", "", nil, true)
+	if raw, _ := json.Marshal(inbox); !strings.Contains(string(raw), "kept_until") {
+		t.Fatalf("inbox should show the pin: %s", raw)
+	}
+
+	d.now = d.now.Add(KeepFor)
+	if code, _ := d.do("POST", lead+"/read", "", nil, true); code != 409 {
+		t.Fatalf("pinned message should be gone after a day: %d", code)
+	}
+}

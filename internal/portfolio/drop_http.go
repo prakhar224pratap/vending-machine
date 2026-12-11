@@ -34,6 +34,7 @@ func (s *Server) registerDrop(mux *http.ServeMux, prefix string) {
 	mux.HandleFunc("GET "+prefix+"/admin/drops", s.admin(s.handleInbox))
 	mux.HandleFunc("POST "+prefix+"/admin/drops/{id}/read", s.admin(s.handleRead))
 	mux.HandleFunc("POST "+prefix+"/admin/drops/{id}/reply", s.admin(s.handleReply))
+	mux.HandleFunc("POST "+prefix+"/admin/drops/{id}/keep", s.admin(s.handleKeep))
 	s.registerInbox(mux, prefix)
 	mux.HandleFunc("POST "+prefix+"/admin/pair", s.handlePairStart)
 	mux.HandleFunc("POST "+prefix+"/inbox/pair", s.handlePairRedeem)
@@ -197,11 +198,25 @@ func (s *Server) handleRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad id")
 		return
 	}
-	body, err := s.cfg.Drops.Read(r.Context(), id, s.cfg.Now())
+	now := s.cfg.Now()
+	body, gone, err := s.cfg.Drops.Read(r.Context(), id, now)
 	if s.storeErr(w, err) {
 		return
 	}
-	writeJSON(w, map[string]any{"id": id, "message": body, "deleted_in_s": int(Grace.Seconds())})
+	writeJSON(w, map[string]any{"id": id, "message": body, "deleted_in_s": max(0, int(gone.Sub(now).Seconds())), "deleted_at": gone.Unix()})
+}
+
+func (s *Server) handleKeep(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad id")
+		return
+	}
+	until, err := s.cfg.Drops.Keep(r.Context(), id, s.cfg.Now())
+	if s.storeErr(w, err) {
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "id": id, "kept_until": until.Unix()})
 }
 
 func (s *Server) handleReply(w http.ResponseWriter, r *http.Request) {
@@ -234,7 +249,7 @@ func (s *Server) storeErr(w http.ResponseWriter, err error) bool {
 		return false
 	case errors.Is(err, ErrNotFound):
 		writeErr(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrGone), errors.Is(err, ErrNotRead), errors.Is(err, ErrTooLate):
+	case errors.Is(err, ErrGone), errors.Is(err, ErrNotRead), errors.Is(err, ErrTooLate), errors.Is(err, ErrUnread):
 		writeErr(w, http.StatusConflict, err.Error())
 	default:
 		fail(w, err)

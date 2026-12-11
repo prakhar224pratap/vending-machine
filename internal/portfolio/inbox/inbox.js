@@ -13,6 +13,10 @@
     if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
     return `${Math.floor(s / 86400)} d ago`;
   };
+  const at = (unix) => {
+    const d = new Date(unix * 1000), t = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return d.toDateString() === new Date().toDateString() ? t : `${t} tomorrow`;
+  };
   const LABEL = { unread: 'unread', read: 'read, no reply yet', replied: 'replied, waiting to be collected', collected: 'reply collected' };
 
   async function api(path, opts = {}) {
@@ -57,23 +61,38 @@
     li.dataset.state = d.state;
     li.querySelector('.state').textContent = `#${d.id} ${LABEL[d.state] || d.state}`;
     li.querySelector('.when').textContent = `${ago(d.created_at)}${d.chars ? `, ${d.chars} characters` : ''}`;
-    const read = li.querySelector('.read'), text = li.querySelector('.text'), note = li.querySelector('.note');
+    const read = li.querySelector('.read'), text = li.querySelector('.text'), note = li.querySelector('.note'), keep = li.querySelector('.keep');
     const form = li.querySelector('.reply'), area = form.querySelector('textarea');
     form.querySelector('label').htmlFor = area.id = `reply-${d.id}`;
     // Text is kept only 10 minutes after the first read; a reply can be left once a message is read.
     read.hidden = !d.chars;
     form.hidden = d.state !== 'read';
     if (d.state === 'read' && !d.chars) { note.hidden = false; note.textContent = 'The text is gone now. You can still reply.'; }
+    if (d.kept_until && d.chars) { note.hidden = false; note.textContent = `Kept until ${at(d.kept_until)}, then deleted.`; }
+    const showKept = (until) => { keep.hidden = true; note.hidden = false; note.textContent = `Kept until ${at(until)}, then deleted.`; };
 
     read.addEventListener('click', async () => {
       read.disabled = true;
       try {
-        const { message } = await api(`${API}/${d.id}/read`, { method: 'POST' });
+        const { message, deleted_at: gone } = await api(`${API}/${d.id}/read`, { method: 'POST' });
         text.textContent = message; text.hidden = false; read.hidden = true;
-        note.hidden = false; note.textContent = 'Deleted from the server 10 minutes after you first read it.';
+        note.hidden = false;
+        if (d.kept_until) note.textContent = `Kept until ${at(gone)}, then deleted.`;
+        else { note.textContent = `Deleted from the server at ${at(gone)}, 10 minutes after you first read it.`; keep.hidden = false; }
         if (d.state === 'unread' || d.state === 'read') form.hidden = false;
       } catch (e) {
         read.disabled = false;
+        if (e.message !== 'locked') { note.hidden = false; note.textContent = e.message; }
+      }
+    });
+    keep.addEventListener('click', async () => {
+      keep.disabled = true;
+      try {
+        const { kept_until: until } = await api(`${API}/${d.id}/keep`, { method: 'POST' });
+        d.kept_until = until;
+        showKept(until);
+      } catch (e) {
+        keep.disabled = false;
         if (e.message !== 'locked') { note.hidden = false; note.textContent = e.message; }
       }
     });
@@ -84,7 +103,7 @@
       try {
         await api(`${API}/${d.id}/reply`, { method: 'POST', body: JSON.stringify({ reply: area.value }) });
         note.hidden = false; note.textContent = 'Reply saved. The sender reads it with their ticket, once.';
-        form.hidden = true;
+        form.hidden = true; keep.hidden = true;
         li.dataset.state = 'replied';
         li.querySelector('.state').textContent = `#${d.id} ${LABEL.replied}`;
       } catch (err) {

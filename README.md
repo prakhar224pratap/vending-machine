@@ -16,8 +16,8 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 | `POST /vending/swap` | Validates the slip, stores it and draws a different active slip from the same slot in one transaction. The draw is random, weighted `1/sqrt(served+1)`, so new slips surface fast but nobody can predict the next one. It skips your own slips and the last 30 you've seen (kept in the browser's localStorage). |
 | `POST /vending/report` | One report per visitor per slip per day. Three distinct reporters flag a slip: it stops being drawn but is never deleted. |
 | `GET /portfolio/wake` | For the portfolio's `wake` shell command. Says whether this request woke the sleeping site and how long it slept, how often it woke in the last 30 days, memory and database sizes, and every kind of visitor data the hub keeps, with counts. Stores nothing. |
-| `GET /portfolio/token`, `POST /portfolio/drop`, `POST /portfolio/drop/check` | The portfolio's dead drop (shell commands `send` and `check`). A message waits, unread, until I read it once; its text is deleted 10 minutes later. My reply waits until the sender collects it once with their ticket, then is deleted 10 minutes later too. Only a SHA-256 of the 128-bit ticket is stored. Unread messages and uncollected replies go after 14 days, and the last trace of a conversation after 30. A signed form token, a honeypot and 3 messages a day per visitor keep bots out; the drop refuses new messages when 50 are unread. My phone gets a push with the message length only, never the text. |
-| `GET /portfolio/admin/drops`, `POST /portfolio/admin/drops/{id}/read`, `POST /portfolio/admin/drops/{id}/reply` | My side of the dead drop, behind the admin secret or the inbox key. Use the phone inbox (`GET /portfolio/inbox`) or `deploy/drop.sh`. |
+| `GET /portfolio/token`, `POST /portfolio/drop`, `POST /portfolio/drop/check` | The portfolio's dead drop (shell commands `send` and `check`). A message waits, unread, until I read it once; its text is deleted 10 minutes later, or 24 hours after that first read if I keep it to answer later. My reply waits until the sender collects it once with their ticket, then is deleted 10 minutes later too. Only a SHA-256 of the 128-bit ticket is stored. Unread messages and uncollected replies go after 14 days, and the last trace of a conversation after 30. A signed form token, a honeypot and 3 messages a day per visitor keep bots out; the drop refuses new messages when 50 are unread. My phone gets a push with the message length only, never the text. |
+| `GET /portfolio/admin/drops`, `POST /portfolio/admin/drops/{id}/read`, `POST /portfolio/admin/drops/{id}/reply`, `POST /portfolio/admin/drops/{id}/keep` | My side of the dead drop, behind the admin secret or the inbox key. Use the phone inbox (`GET /portfolio/inbox`) or `deploy/drop.sh`. |
 | `POST /portfolio/admin/pair`, `POST /portfolio/inbox/pair` | Phone pairing: the first (admin secret only) pushes a one-time link to my phone; the second trades its code for the inbox key, once, within 10 minutes. |
 | `GET /vending/admin/flagged`, `POST /vending/admin/restore/{id}`, `POST /vending/admin/hide/{id}` | Moderation, behind `Authorization: Bearer <ADMIN_SECRET>`. A restored slip is marked approved, so reports no longer auto-flag it. |
 
@@ -35,7 +35,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 You need Go 1.24 or newer (`sudo apt install golang-go`).
 
 ```bash
-go test ./...                        # 26 tests
+go test ./...                        # 27 tests
 go build -o hub ./cmd/hub
 DATA_DIR=data ./hub seed seed/vending.json
 DATA_DIR=data ./hub                  # API on http://127.0.0.1:8080
@@ -86,6 +86,7 @@ Push this folder to a GitHub repository, for example `vending-machine`. Then, in
 ```bash
 deploy/drop.sh                       # list: state and length, never the text
 deploy/drop.sh read 3                # show message 3; its text is deleted 10 minutes later
+deploy/drop.sh keep 3                # keep it 24 h from the first read, to answer later
 deploy/drop.sh reply 3 "Thanks, ..." # the sender collects it with their ticket
 deploy/drop.sh pair                  # push a one-time link that unlocks the phone inbox
 ```

@@ -27,7 +27,7 @@
   <section id="inbox" hidden aria-live="polite">
     <p class="status" id="status"></p>
     <ol id="list"></ol>
-    <p class="foot">A message is deleted from the server 10 minutes after you first read it. A reply is deleted 10 minutes after the sender collects it.</p>
+    <p class="foot">A message is deleted from the server 10 minutes after you first read it, or 24 hours if you keep it to answer later. A reply is deleted 10 minutes after the sender collects it.</p>
     <button type="button" id="forget" class="quiet">Forget this phone</button>
   </section>
 
@@ -40,6 +40,7 @@
     <button type="button" class="read">Read</button>
     <p class="text" hidden></p>
     <p class="note" hidden></p>
+    <button type="button" class="keep quiet" hidden>Keep 24 h</button>
     <form class="reply" hidden>
       <label>Your reply</label>
       <textarea rows="4" maxlength="2000" required></textarea>

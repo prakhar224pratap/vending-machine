@@ -2,6 +2,7 @@
 # Read and answer the portfolio's dead drop from the laptop.
 #   deploy/drop.sh                 list messages (state and length only)
 #   deploy/drop.sh read <id>       show one message; its text is deleted 10 minutes later
+#   deploy/drop.sh keep <id>       keep a read message's text for 24 h (from the first read) to answer later
 #   deploy/drop.sh reply <id> "…"  leave a reply; the sender collects it once with their ticket
 #   deploy/drop.sh pair            send my phone a one-time link that unlocks the phone inbox
 # The admin secret is read the same way as deploy/admin.sh.
@@ -29,7 +30,8 @@ READ_PY=$(cat <<'PY'
 import json, sys
 d = json.load(sys.stdin)
 print(d["message"])
-print(f"\n(deleted from the server {d['deleted_in_s'] // 60} minutes after your first read)")
+m = d['deleted_in_s'] // 60
+print(f"\n(deleted from the server in {m // 60} h {m % 60} min)" if m >= 60 else f"\n(deleted from the server in {m} min. to answer later: drop.sh keep {d['id']})")
 PY
 )
 PAIR_PY=$(cat <<'PY'
@@ -55,5 +57,8 @@ case "${1:-list}" in
     curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/json" -d "$body" "$API/$2/reply"; echo ;;
   pair)
     curl -fsS -X POST "${auth[@]}" "${API%/drops}/pair" | python3 -c "$PAIR_PY" ;;
-  *) sed -n '2,7p' "$0"; exit 2 ;;
+  keep)
+    id_ok "${2:-}" keep
+    curl -fsS -X POST "${auth[@]}" "$API/$2/keep" | python3 -c 'import json,sys,time; d=json.load(sys.stdin); print("kept until", time.strftime("%a %H:%M", time.localtime(d["kept_until"])), "then deleted")' ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
 esac
