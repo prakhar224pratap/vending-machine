@@ -48,7 +48,7 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 | `IP`, `PORT` | `127.0.0.1`, `8080` | Alwaysdata sets these for you. |
 | `DATA_DIR` | `data` | Where `vending.db`, `hub.db` and the generated `secret` file live. |
 | `ALLOWED_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated sites allowed to call the API (CORS). `https://prakhar224pratap.github.io` covers both the vending machine and the portfolio. |
-| `ADMIN_SECRET` | empty (admin off) | At least 24 characters. The local copy is in the git-ignored `.admin-secret` file. |
+| `ADMIN_SECRET` | empty (admin off) | At least 24 characters. Better left unset: `deploy.sh` copies the git-ignored `.admin-secret` file to `DATA_DIR/admin-secret` (mode 600), which wins over the variable. Alwaysdata writes a site's environment into its site log on every start, so a secret set there ends up in `~/admin/logs/sites/`. |
 | `MODERATION_MODE` | `live` | `queue` holds new slips until you restore them. |
 | `SWAPS_PER_HOUR` | `5` | Per visitor. |
 | `TRUST_PROXY` | `true` | Read the visitor IP from `X-Forwarded-For` (Alwaysdata's proxy sets it and drops any fake one). |
@@ -58,7 +58,7 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 
 ### 1. Alwaysdata (the API)
 
-1. **Upload:** run `deploy/deploy.sh`. It tests, builds a static Linux binary, uploads it with the seed file and `backup.sh` to `~/vending`, seeds the database and restarts the program. It uses your existing SSH key for `prakhar@ssh-prakhar.alwaysdata.net`.
+1. **Upload:** run `deploy/deploy.sh`. It tests, builds a static Linux binary, uploads it with the seed file, `backup.sh` and the admin secret to `~/vending`, and seeds the database. The running hub notices the new binary on its next request and restarts itself. It uses your existing SSH key for `prakhar@ssh-prakhar.alwaysdata.net`.
 2. **Site** (one time): in the Alwaysdata admin, go to **Web → Sites** and edit `prakhar.alwaysdata.net`, or add a site on that address.
    - **Type:** User program
    - **Command:** `/home/prakhar/vending/hub`
@@ -66,7 +66,6 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
    - **Environment**, one per line:
      - `DATA_DIR=/home/prakhar/vending/data`
      - `ALLOWED_ORIGINS=https://prakhar224pratap.github.io`
-     - `ADMIN_SECRET=<the contents of .admin-secret>`
    - Leave the idle time at the default 30 minutes. The site sleeps when nobody visits and wakes on the next request.
 3. **Backups** (one time): in **Advanced → Scheduled tasks**, run `/home/prakhar/vending/backup.sh` daily, at 03:00 for example. It keeps 30 days of copies in `~/vending/backups`; Alwaysdata's own backups only cover 3 days.
 4. **Check:** `curl -s https://prakhar.alwaysdata.net/vending/stats`

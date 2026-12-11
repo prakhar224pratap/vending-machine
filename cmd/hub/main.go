@@ -79,7 +79,12 @@ func serve(store *vending.Store, dataDir string) error {
 	cfg := vending.DefaultConfig()
 	cfg.Secret = secret
 	cfg.Limits = h
+	// Prefer the file: Alwaysdata writes a site's environment, secrets included, into its
+	// site log every time the site starts.
 	cfg.AdminSecret = os.Getenv("ADMIN_SECRET")
+	if b, err := os.ReadFile(filepath.Join(dataDir, "admin-secret")); err == nil {
+		cfg.AdminSecret = strings.TrimSpace(string(b))
+	}
 	cfg.ModerationMode = env("MODERATION_MODE", "live")
 	if cfg.ModerationMode != "live" && cfg.ModerationMode != "queue" {
 		return fmt.Errorf("MODERATION_MODE must be live or queue, got %q", cfg.ModerationMode)

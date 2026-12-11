@@ -20,6 +20,11 @@ ssh "$REMOTE" "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/backups' '$REMOTE_DIR/se
 scp -q hub "$REMOTE:$REMOTE_DIR/hub.new"
 scp -q deploy/backup.sh "$REMOTE:$REMOTE_DIR/backup.sh"
 scp -q seed/vending.json "$REMOTE:$REMOTE_DIR/seed/vending.json"
+if [ -f .admin-secret ]; then
+  # Kept in a file, not the site's environment, which Alwaysdata copies into its site log.
+  scp -q .admin-secret "$REMOTE:$REMOTE_DIR/data/admin-secret"
+  ssh "$REMOTE" "chmod 600 '$REMOTE_DIR/data/admin-secret'"
+fi
 
 echo "==> installing and seeding"
 # mv swaps the binary atomically. SSH cannot see the site's process, so the running hub
