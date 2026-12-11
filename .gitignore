@@ -1,0 +1,8 @@
+/hub
+/data/
+/backups/
+*.db
+*.db-wal
+*.db-shm
+.admin-secret
+.hallmark/

@@ -1,0 +1,249 @@
+// Command hub is a small API hub for GitHub Pages projects, built to run as one
+// Alwaysdata site. Each project mounts its routes under its own path prefix.
+//
+//	hub                      serve (IP/PORT from the environment, as Alwaysdata sets them)
+//	hub seed <file.json>     add house entries to the vending machine (safe to re-run)
+//	hub backup <dir>         write a dated, consistent copy of each database into dir
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"vending/internal/vending"
+)
+
+func main() {
+	log.SetFlags(log.LstdFlags | log.LUTC)
+	if err := run(os.Args[1:]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(args []string) error {
+	dataDir := env("DATA_DIR", "data")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return err
+	}
+	store, err := vending.Open(filepath.Join(dataDir, "vending.db"))
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	if len(args) > 0 {
+		switch args[0] {
+		case "seed":
+			return seed(store, args[1:])
+		case "backup":
+			return backup(store, args[1:])
+		default:
+			return fmt.Errorf("unknown command %q (want: seed, backup, or nothing to serve)", args[0])
+		}
+	}
+	return serve(store, dataDir)
+}
+
+func serve(store *vending.Store, dataDir string) error {
+	secret, err := loadSecret(dataDir)
+	if err != nil {
+		return err
+	}
+	cfg := vending.DefaultConfig()
+	cfg.Secret = secret
+	cfg.AdminSecret = os.Getenv("ADMIN_SECRET")
+	cfg.ModerationMode = env("MODERATION_MODE", "live")
+	if cfg.ModerationMode != "live" && cfg.ModerationMode != "queue" {
+		return fmt.Errorf("MODERATION_MODE must be live or queue, got %q", cfg.ModerationMode)
+	}
+	cfg.TrustProxy = env("TRUST_PROXY", "true") == "true"
+	if v := os.Getenv("SWAPS_PER_HOUR"); v != "" {
+		if cfg.SwapsPerHour, err = strconv.Atoi(v); err != nil || cfg.SwapsPerHour < 1 {
+			return fmt.Errorf("SWAPS_PER_HOUR must be a positive number")
+		}
+	}
+	if cfg.AdminSecret != "" && len(cfg.AdminSecret) < 24 {
+		return errors.New("ADMIN_SECRET must be at least 24 characters")
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", index)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"ok":true}` + "\n"))
+	})
+	vending.NewServer(store, cfg).Register(mux, "/vending")
+	// Future projects: mount them here, e.g. portfolio.NewServer(...).Register(mux, "/portfolio").
+
+	origins := splitList(env("ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"))
+	addr := net.JoinHostPort(env("IP", "127.0.0.1"), env("PORT", "8080"))
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           logRequests(cors(origins, mux)),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	log.Printf("hub listening on %s (moderation: %s, admin: %v, origins: %s)",
+		addr, cfg.ModerationMode, cfg.AdminSecret != "", strings.Join(origins, " "))
+
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	// Alwaysdata sends SIGTERM and waits 30 s before SIGKILL.
+	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	log.Print("shutting down")
+	return srv.Shutdown(shutdown)
+}
+
+// loadSecret keeps one random secret in the data dir so form tokens and daily visitor
+// hashes survive restarts (Alwaysdata stops idle sites). HUB_SECRET overrides it.
+func loadSecret(dataDir string) ([]byte, error) {
+	if s := os.Getenv("HUB_SECRET"); s != "" {
+		return []byte(s), nil
+	}
+	path := filepath.Join(dataDir, "secret")
+	if b, err := os.ReadFile(path); err == nil && len(b) >= 32 {
+		return b, nil
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	return b, os.WriteFile(path, b, 0o600)
+}
+
+func seed(store *vending.Store, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: hub seed <file.json>")
+	}
+	raw, err := os.ReadFile(args[0])
+	if err != nil {
+		return err
+	}
+	var entries []vending.SeedEntry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return fmt.Errorf("%s: %w", args[0], err)
+	}
+	for i, e := range entries {
+		body, tag, err := vending.ValidateEntry(e.Category, e.Body, e.AuthorTag)
+		if err != nil {
+			return fmt.Errorf("seed #%d (%q): %w", i+1, e.Body, err)
+		}
+		entries[i].Body, entries[i].AuthorTag = body, tag
+	}
+	added, err := store.Seed(context.Background(), entries, time.Now())
+	if err != nil {
+		return err
+	}
+	fmt.Printf("added %d of %d seed entries (the rest were already there)\n", added, len(entries))
+	return nil
+}
+
+func backup(store *vending.Store, args []string) error {
+	if len(args) != 1 {
+		return errors.New("usage: hub backup <dir>")
+	}
+	if err := os.MkdirAll(args[0], 0o700); err != nil {
+		return err
+	}
+	dst := filepath.Join(args[0], "vending-"+time.Now().In(vending.IST).Format("2006-01-02-150405")+".db")
+	if err := store.Backup(context.Background(), dst); err != nil {
+		return err
+	}
+	fmt.Println("backed up to", dst)
+	return nil
+}
+
+// cors lets the listed GitHub Pages origins call the API from the browser.
+func cors(origins []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		w.Header().Add("Vary", "Origin")
+		allowed := origin != "" && slices.Contains(origins, origin)
+		if allowed {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
+		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
+			if allowed {
+				w.Header().Set("Access-Control-Allow-Methods", "GET, POST")
+				w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+				w.Header().Set("Access-Control-Max-Age", "86400")
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// logRequests logs method, path, status and duration. No IPs or bodies.
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		log.Printf("%s %s %d %s", r.Method, r.URL.Path, sw.status, time.Since(start).Round(time.Millisecond))
+	})
+}
+
+func index(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>API hub</title>
+<body style="font:16px/1.5 ui-monospace,monospace;max-width:36rem;margin:3rem auto;padding:0 1rem">
+<h1 style="font-size:1.2rem">API hub</h1>
+<p>Small backend for a few personal projects. Nothing to see here.</p>
+<ul><li><code>/vending</code>: Give One, Get One vending machine</li><li><code>/healthz</code>: status</li></ul>
+</body>`)
+}
+
+func env(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimRight(strings.TrimSpace(p), "/"); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}

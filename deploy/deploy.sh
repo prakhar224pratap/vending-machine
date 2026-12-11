@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Test, build a static Linux binary, upload it to Alwaysdata and restart the site.
+#   deploy/deploy.sh
+# Override the target with REMOTE=user@host REMOTE_DIR=folder.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")/.."
+
+REMOTE="${REMOTE:-prakhar@ssh-prakhar.alwaysdata.net}"
+REMOTE_DIR="${REMOTE_DIR:-vending}"
+
+echo "==> testing"
+go vet ./...
+go test ./...
+
+echo "==> building"
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o hub ./cmd/hub
+
+echo "==> uploading to $REMOTE:$REMOTE_DIR"
+ssh "$REMOTE" "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/backups' '$REMOTE_DIR/seed'"
+scp -q hub "$REMOTE:$REMOTE_DIR/hub.new"
+scp -q deploy/backup.sh "$REMOTE:$REMOTE_DIR/backup.sh"
+scp -q seed/vending.json "$REMOTE:$REMOTE_DIR/seed/vending.json"
+
+echo "==> installing, seeding and restarting"
+# mv swaps the binary atomically; killing the old process makes Alwaysdata start the new one
+# on the next request.
+ssh "$REMOTE" "cd '$REMOTE_DIR' && mv hub.new hub && chmod +x hub backup.sh \
+  && DATA_DIR=data ./hub seed seed/vending.json \
+  && (pkill -u \"\$USER\" -x hub || true)"
+
+echo "==> done. Check: curl -s https://prakhar.alwaysdata.net/healthz"

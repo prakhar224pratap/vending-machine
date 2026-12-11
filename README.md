@@ -1,0 +1,87 @@
+# Give one, get one
+
+A vending machine for small good things. You drop in a song, a quote, a tip, a snack combo or a wildcard, and a stranger's slip prints out of the tray as a thermal receipt. You can save it as a Story-sized picture or report it.
+
+- **Front end** (`web/`): static HTML, CSS and JS, hosted on GitHub Pages.
+- **Back end** (`cmd/hub`, `internal/vending`): one small Go server with SQLite, run as a single Alwaysdata site. It's a hub: the vending machine lives under `/vending`, and future projects can be mounted beside it under their own path.
+
+## How it works
+
+| Piece | What it does |
+|---|---|
+| `GET /vending/stats` | Total swaps, today's swaps (IST), active slips per slot, and a fresh form token. Counts are cached in memory for 30 s and refreshed after every swap. |
+| `POST /vending/swap` | Validates the slip, stores it and draws a different active slip from the same slot in one transaction. The draw is random, weighted `1/sqrt(served+1)`, so new slips surface fast but nobody can predict the next one. It skips your own slips and the last 30 you've seen (kept in the browser's localStorage). |
+| `POST /vending/report` | One report per visitor per slip per day. Three distinct reporters flag a slip: it stops being drawn but is never deleted. |
+| `GET /vending/admin/flagged`, `POST /vending/admin/restore/{id}`, `POST /vending/admin/hide/{id}` | Moderation, behind `Authorization: Bearer <ADMIN_SECRET>`. A restored slip is marked approved, so reports no longer auto-flag it. |
+
+**Spam protection, with no CAPTCHA and no third-party calls:**
+- a hidden honeypot field
+- a signed form token that must be at least 1.5 s old
+- 5 swaps an hour per visitor (in memory)
+- plain text only: links are allowed only in the song slot, and only to Spotify, YouTube or Apple Music
+- `MODERATION_MODE=queue` to hold new slips for approval during a spam wave
+
+**Privacy:** raw IPs are never stored. A visitor is a salted hash of their IP that changes every IST day; it is used only for rate limits, reports, and not handing you back your own slip.
+
+## Run it locally
+
+You need Go 1.24 or newer (`sudo apt install golang-go`).
+
+```bash
+go test ./...                        # 17 tests
+go build -o hub ./cmd/hub
+DATA_DIR=data ./hub seed seed/vending.json
+DATA_DIR=data ./hub                  # API on http://127.0.0.1:8080
+python3 -m http.server 8000 --directory web   # page on http://localhost:8000
+```
+
+When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. Anywhere else, it uses the `api-base` meta tag in `web/index.html`, which is `https://prakhar.alwaysdata.net`.
+
+## Settings (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `IP`, `PORT` | `127.0.0.1`, `8080` | Alwaysdata sets these for you. |
+| `DATA_DIR` | `data` | Where `vending.db` and the generated `secret` file live. |
+| `ALLOWED_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated sites allowed to call the API (CORS). |
+| `ADMIN_SECRET` | empty (admin off) | At least 24 characters. The local copy is in the git-ignored `.admin-secret` file. |
+| `MODERATION_MODE` | `live` | `queue` holds new slips until you restore them. |
+| `SWAPS_PER_HOUR` | `5` | Per visitor. |
+| `TRUST_PROXY` | `true` | Read the visitor IP from `X-Forwarded-For` (Alwaysdata's proxy sets it and drops any fake one). |
+| `HUB_SECRET` | generated | Overrides the random secret in `DATA_DIR/secret` that signs form tokens and salts visitor hashes. |
+
+## Deploy
+
+### 1. Alwaysdata (the API)
+
+1. **Upload:** run `deploy/deploy.sh`. It tests, builds a static Linux binary, uploads it with the seed file and `backup.sh` to `~/vending`, seeds the database and restarts the program. It uses your existing SSH key for `prakhar@ssh-prakhar.alwaysdata.net`.
+2. **Site** (one time): in the Alwaysdata admin, go to **Web → Sites** and edit `prakhar.alwaysdata.net`, or add a site on that address.
+   - **Type:** User program
+   - **Command:** `/home/prakhar/vending/hub`
+   - **Working directory:** `/home/prakhar/vending`
+   - **Environment**, one per line:
+     - `DATA_DIR=/home/prakhar/vending/data`
+     - `ALLOWED_ORIGINS=https://prakhar224pratap.github.io`
+     - `ADMIN_SECRET=<the contents of .admin-secret>`
+   - Leave the idle time at the default 30 minutes. The site sleeps when nobody visits and wakes on the next request.
+3. **Backups** (one time): in **Advanced → Scheduled tasks**, run `/home/prakhar/vending/backup.sh` daily, at 03:00 for example. It keeps 30 days of copies in `~/vending/backups`; Alwaysdata's own backups only cover 3 days.
+4. **Check:** `curl -s https://prakhar.alwaysdata.net/vending/stats`
+
+### 2. GitHub Pages (the page)
+
+Push this folder to a GitHub repository, for example `vending-machine`. Then, in **Settings → Pages**, set **Source** to **GitHub Actions**. `.github/workflows/pages.yml` publishes `web/` on every push to `main`, at `https://prakhar224pratap.github.io/vending-machine/`.
+
+## Moderation
+
+```bash
+deploy/admin.sh flagged        # what's flagged or waiting
+deploy/admin.sh restore 412    # put it back (approves pending slips too)
+deploy/admin.sh hide 412       # take it out for good
+```
+
+To hold everything for review during a spam wave, set `MODERATION_MODE=queue` in the site's environment and restart the site.
+
+## Before going public
+
+- Put a real contact address in the footer of `web/index.html`, replacing the dashed "contact address to be added" placeholder. Alwaysdata is in France, where hosts must be able to act on abuse reports.
+- Add more house slips to `seed/vending.json` whenever you like. Re-running the seed skips the ones already there.

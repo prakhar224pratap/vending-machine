@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Give one, get one: a swap machine for songs, snacks and small truths</title>
+  <meta name="description" content="Drop in a song, a quote, a tip or a snack combo, and a stranger's slip prints out for you.">
+  <!-- Where the Go API lives. Local runs (localhost) use http://127.0.0.1:8080 instead. -->
+  <meta name="api-base" content="https://prakhar.alwaysdata.net">
+  <link rel="icon" href="data:,">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Mono:wght@400;700&family=Rethink+Sans:wght@400;700&display=swap">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar container">
+    <h1 class="wordmark">Give one, get one</h1>
+    <p class="counter" id="counter" role="status" aria-live="polite">Counting swaps…</p>
+    <button class="sound" id="sound" type="button" data-on="true">Sound on</button>
+  </header>
+
+  <main class="machine container">
+    <section class="slip" aria-labelledby="slip-title">
+      <h2 id="slip-title" class="panel-title">Write a slip, feed it in</h2>
+      <p class="panel-lead">Whatever you give goes to the next stranger. You get one back from the same slot.</p>
+
+      <form id="swap-form" class="slip-form" novalidate>
+        <fieldset class="slots">
+          <legend>Pick a slot</legend>
+          <div class="slot-row">
+            <input type="radio" name="category" id="c-song" value="song" checked><label for="c-song">Song</label>
+            <input type="radio" name="category" id="c-quote" value="quote"><label for="c-quote">Quote</label>
+            <input type="radio" name="category" id="c-tip" value="tip"><label for="c-tip">Tip</label>
+            <input type="radio" name="category" id="c-snack" value="snack"><label for="c-snack">Snack</label>
+            <input type="radio" name="category" id="c-wildcard" value="wildcard"><label for="c-wildcard">Wildcard</label>
+          </div>
+        </fieldset>
+
+        <div class="field">
+          <label for="body" id="body-label">Your slip</label>
+          <textarea id="body" name="body" rows="4" minlength="10" maxlength="280" required
+            aria-describedby="body-help body-count form-error"
+            placeholder="An underrated song and when to play it. Track and artist."></textarea>
+          <div class="field-foot">
+            <p id="body-help" class="help">Plain text. Song links from Spotify, YouTube or Apple Music are fine.</p>
+            <p id="body-count" class="count num" aria-live="off">0 of 280</p>
+          </div>
+        </div>
+
+        <div class="field field--short">
+          <label for="tag">Sign it <span class="optional">(optional)</span></label>
+          <input id="tag" name="author_tag" type="text" maxlength="32" autocomplete="off" placeholder="Anonymous, Kanpur">
+        </div>
+
+        <!-- Left empty by people; bots fill every field. -->
+        <div class="trap" aria-hidden="true">
+          <label for="website">Leave this empty</label>
+          <input id="website" name="website" type="text" tabindex="-1" autocomplete="off">
+        </div>
+
+        <p id="form-error" class="form-error" role="alert"></p>
+
+        <button class="btn-swap" id="swap" type="submit">Swap it</button>
+      </form>
+    </section>
+
+    <section class="tray" aria-labelledby="tray-title">
+      <h2 id="tray-title" class="visually-hidden">The tray</h2>
+      <div class="slot-mouth" aria-hidden="true"></div>
+      <div class="tray-inner" id="tray" aria-live="polite">
+        <p class="tray-empty" id="tray-empty">Your swap prints here.</p>
+      </div>
+      <div class="tray-actions" id="tray-actions" hidden>
+        <button class="btn-quiet" id="save" type="button">Save receipt</button>
+        <button class="btn-quiet" id="again" type="button">Swap another</button>
+        <button class="btn-text" id="report" type="button">Report this slip</button>
+      </div>
+    </section>
+  </main>
+
+  <noscript><p class="container noscript">The machine needs JavaScript to print receipts.</p></noscript>
+
+  <footer class="foot container">
+    <p>Spot spam or something nasty? Tap Report on the receipt, or write to <span class="fill" data-fill="contact">contact address to be added</span>.</p>
+    <p>No accounts and no tracking. To stop spam, the machine keeps a scrambled code of your connection that changes every day, never the address itself.</p>
+  </footer>
+
+  <template id="receipt-tpl">
+    <article class="receipt">
+      <p class="r-head">Give one, get one</p>
+      <dl class="r-meta">
+        <div><dt>Receipt</dt><dd class="r-id num"></dd></div>
+        <div><dt>Slot</dt><dd class="r-slot"></dd></div>
+        <div><dt>From</dt><dd class="r-from"></dd></div>
+      </dl>
+      <p class="r-body"></p>
+      <p class="r-note"></p>
+      <p class="r-printed"></p>
+    </article>
+  </template>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,23 @@
+:root {
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.074rem;
+  --text-display-s: 2.074rem; --text-display: 2.488rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --color-error: oklch(52% 0.19 27); --color-success: oklch(50% 0.12 150);
+  --container: 1160px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
+  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+  --color-paper: oklch(83% 0.15 84); --color-paper-2: oklch(77% 0.155 80); --color-paper-3: oklch(71% 0.15 76);
+  --color-ink: oklch(21% 0.035 60); --color-ink-2: oklch(31% 0.045 64); --color-muted: oklch(37% 0.05 68);
+  --color-rule: oklch(40% 0.06 66);
+  --color-accent: oklch(50% 0.19 30); --color-accent-ink: oklch(98% 0.01 30); --color-focus: oklch(47% 0.2 30);
+  --color-accent-2: oklch(44% 0.18 30);
+  /* the receipt: cool thermal paper and its slightly faded print */
+  --color-slip: oklch(97.5% 0.005 250); --color-slip-2: oklch(93% 0.006 250); --color-slip-ink: oklch(26% 0.012 250); --color-slip-faint: oklch(46% 0.012 250);
+  /* the tray: the dark recess the receipt prints into */
+  --color-well: oklch(27% 0.035 62); --color-well-2: oklch(20% 0.03 60); --color-well-ink: oklch(90% 0.04 84);
+  --mask-solid: oklch(18% 0.01 60); --mask-clear: oklch(18% 0.01 60 / 0);
+  --font-display: "Rethink Sans", ui-sans-serif, sans-serif; --font-body: "Rethink Sans", ui-sans-serif, sans-serif; --font-outlier: "Red Hat Mono", ui-monospace, monospace;
+  --radius-card: 14px; --radius-input: 10px; --radius-slot: 6px; --radius-pill: 999px; --rule-hair: 1px; --shadow-card: none;
+  --tracking-display: -0.02em;
+}
