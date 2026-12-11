@@ -71,7 +71,7 @@ func (h *harness) do(method, path, ip string, body any, header ...string) (int, 
 		json.NewEncoder(&buf).Encode(body)
 	}
 	req := httptest.NewRequest(method, path, &buf)
-	req.Header.Set("X-Forwarded-For", ip)
+	req.Header.Set("X-Real-IP", ip)
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
@@ -430,12 +430,18 @@ func TestVisitorHashRotatesDaily(t *testing.T) {
 
 func TestClientIP(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
-	r.RemoteAddr = "127.0.0.1:5555"
-	r.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.7")
+	r.RemoteAddr = "[::1]:5555"
+	// The visitor's own X-Forwarded-For passes through Alwaysdata's proxy untouched, so it
+	// must never be believed; X-Real-IP is set by the proxy.
+	r.Header.Set("X-Forwarded-For", "6.6.6.6")
+	if ip := hub.ClientIP(r, true); ip != "::1" {
+		t.Fatalf("believed a forged X-Forwarded-For: %s", ip)
+	}
+	r.Header.Set("X-Real-IP", "203.0.113.7")
 	if ip := hub.ClientIP(r, true); ip != "203.0.113.7" {
 		t.Fatalf("proxy: %s", ip)
 	}
-	if ip := hub.ClientIP(r, false); ip != "127.0.0.1" {
+	if ip := hub.ClientIP(r, false); ip != "::1" {
 		t.Fatalf("direct: %s", ip)
 	}
 }

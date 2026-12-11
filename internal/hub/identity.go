@@ -24,15 +24,13 @@ func VisitorHash(secret []byte, ip string, now time.Time) string {
 	return hex.EncodeToString(h.Sum(nil))[:32]
 }
 
-// ClientIP returns the visitor's IP. Behind Alwaysdata's proxy that's the last
-// X-Forwarded-For value (the one the proxy added); otherwise the socket address.
+// ClientIP returns the visitor's IP. Behind Alwaysdata's proxy that's X-Real-IP, which the
+// proxy sets from the connection itself. X-Real-IP is ignored: the proxy passes a
+// visitor's own copy through untouched, so anyone could fake it to dodge rate limits.
 func ClientIP(r *http.Request, trustProxy bool) string {
 	if trustProxy {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			parts := strings.Split(xff, ",")
-			if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
-				return ip
-			}
+		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
+			return ip
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

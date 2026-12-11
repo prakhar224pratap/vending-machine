@@ -53,7 +53,7 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 | `ADMIN_SECRET` | empty (admin off) | At least 24 characters. Better left unset: `deploy.sh` copies the git-ignored `.admin-secret` file to `DATA_DIR/admin-secret` (mode 600), which wins over the variable. Alwaysdata writes a site's environment into its site log on every start, so a secret set there ends up in `~/admin/logs/sites/`. |
 | `MODERATION_MODE` | `live` | `queue` holds new slips until you restore them. |
 | `SWAPS_PER_HOUR` | `5` | Per visitor. |
-| `TRUST_PROXY` | `true` | Read the visitor IP from `X-Forwarded-For` (Alwaysdata's proxy sets it and drops any fake one). |
+| `TRUST_PROXY` | `true` | Read the visitor IP from `X-Real-IP`, which Alwaysdata's proxy sets. `X-Forwarded-For` is ignored: the proxy passes a visitor's own copy through untouched, so it can be forged. |
 | `HUB_SECRET` | generated | Overrides the random secret in `DATA_DIR/secret` that signs form tokens and salts visitor hashes. |
 
 ## Deploy

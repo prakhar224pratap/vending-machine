@@ -63,7 +63,7 @@ func (d *dropHarness) do(method, path, ip string, body any, admin bool) (int, ma
 		json.NewEncoder(&buf).Encode(body)
 	}
 	req := httptest.NewRequest(method, path, &buf)
-	req.Header.Set("X-Forwarded-For", ip)
+	req.Header.Set("X-Real-IP", ip)
 	if admin {
 		req.Header.Set("Authorization", "Bearer "+testAdmin)
 	}

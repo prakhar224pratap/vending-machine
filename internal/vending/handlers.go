@@ -21,7 +21,7 @@ type Config struct {
 	SwapsPerHour    int           // per visitor
 	ReportsPerHour  int           // per visitor
 	MinFormAge      time.Duration // reject submissions faster than this after page load
-	TrustProxy      bool          // read the visitor IP from X-Forwarded-For
+	TrustProxy      bool          // read the visitor IP from X-Real-IP
 	Limits          *hub.Hub      // rate limits kept in SQLite, so a nap does not reset them
 	Now             func() time.Time
 }

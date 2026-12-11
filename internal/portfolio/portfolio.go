@@ -34,7 +34,7 @@ type Config struct {
 	Files    []string // database files whose size `wake` reports
 	Now      func() time.Time
 
-	TrustProxy  bool                    // read the visitor IP from X-Forwarded-For (Alwaysdata's proxy)
+	TrustProxy  bool                    // read the visitor IP from X-Real-IP (Alwaysdata's proxy)
 	Secret      []byte                  // signs form tokens and salts visitor hashes
 	AdminSecret string                  // Bearer token for /admin; empty turns admin routes off
 	Drops       *Store                  // the dead drop; nil leaves it out
