@@ -108,13 +108,15 @@ func (s *Server) handleDrop(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	chars := utf8.RuneCountInString(body)
 	if s.cfg.Push != nil {
 		// Only the length goes to the phone. The text stays here until I read it.
 		go s.cfg.Push("Someone left a message", fmt.Sprintf(
-			"%d characters, waiting in the dead drop. Tap to open your inbox.", utf8.RuneCountInString(body)), s.cfg.InboxURL)
+			"%d characters, waiting in the dead drop. Tap to open your inbox.", chars), s.cfg.InboxURL)
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, map[string]any{"ticket": ticket, "expires_days": int(UnreadTTL.Hours() / 24)})
+	// chars and notified let the sender's page narrate what happened, truthfully
+	writeJSON(w, map[string]any{"ticket": ticket, "expires_days": int(UnreadTTL.Hours() / 24), "chars": chars, "notified": s.cfg.Push != nil})
 }
 
 func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {

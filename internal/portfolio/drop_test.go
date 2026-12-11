@@ -99,6 +99,9 @@ func TestDeadDropLifecycle(t *testing.T) {
 		t.Fatalf("send: %d %v", code, out)
 	}
 	ticket := out["ticket"].(string)
+	if out["chars"] != float64(25) || out["notified"] != true {
+		t.Fatalf("send should report the cleaned length and the push: %v", out)
+	}
 	if len(ticket) != 26 {
 		t.Fatalf("ticket %q is not 26 characters", ticket)
 	}
