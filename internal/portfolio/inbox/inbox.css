@@ -1,0 +1,34 @@
+:root {
+  --bg: #17100f; --panel: #221817; --ink: #f2e6e3; --muted: #b59f9a; --accent: #ff8fb4;
+  --rule: #3d2c2a; --error: #ff9a8a;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 var(--mono); }
+main { max-width: 40rem; margin: 0 auto; padding: max(1rem, env(safe-area-inset-top)) 1rem 3rem; }
+header { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; }
+h1 { font-size: 1.25rem; margin: .5rem 0 1rem; color: var(--accent); }
+label { display: block; color: var(--muted); font-size: .875rem; margin-bottom: .25rem; }
+.hint, .foot, .status { color: var(--muted); font-size: .875rem; }
+code { color: var(--ink); overflow-wrap: anywhere; }
+input, textarea {
+  width: 100%; padding: .75rem; border: 1px solid var(--rule); border-radius: 4px;
+  background: var(--panel); color: var(--ink); font: inherit; font-size: 16px;
+}
+button {
+  min-height: 44px; padding: .5rem 1rem; border: 1px solid var(--accent); border-radius: 4px;
+  background: var(--accent); color: var(--bg); font: inherit; font-weight: 600; cursor: pointer;
+}
+button.quiet { background: transparent; color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+form > * + *, .msg > * + * { margin-top: .75rem; }
+.error { color: var(--error); min-height: 1.5em; margin: .5rem 0; }
+ol { list-style: none; margin: 0; padding: 0; }
+.msg { padding: 1rem 0; border-top: 1px solid var(--rule); }
+.meta { display: flex; justify-content: space-between; gap: 1rem; font-size: .875rem; color: var(--muted); }
+.state { color: var(--ink); }
+.msg[data-state="unread"] .state { color: var(--accent); }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; padding: .75rem; background: var(--panel); border-radius: 4px; }
+.note { color: var(--muted); font-size: .875rem; }
+#forget { margin-top: 2rem; }

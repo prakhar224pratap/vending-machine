@@ -120,6 +120,8 @@ func serve(store *vending.Store, dataDir string) error {
 		AdminSecret: cfg.AdminSecret,
 		TrustProxy:  cfg.TrustProxy,
 		Drops:       drops,
+		InboxKey:    readSecretFile(dataDir, "inbox-key"),
+		InboxURL:    env("PUBLIC_URL", "https://prakhar.alwaysdata.net") + "/portfolio/inbox",
 		Push:        phonePush(dataDir),
 		Holdings: func(ctx context.Context, _ time.Time) ([]portfolio.Holding, error) {
 			v, err := store.Holdings(ctx)
@@ -342,16 +344,16 @@ func (b *binaryWatch) wrap(next http.Handler) http.Handler {
 // (plus an optional DATA_DIR/ntfy-token) pushes to ntfy.sh directly. These are files
 // (mode 600), not environment variables, because Alwaysdata copies a site's environment
 // into its site log.
-func phonePush(dataDir string) func(title, msg string) {
+func phonePush(dataDir string) func(title, msg, click string) {
 	read := func(name string) string {
 		b, _ := os.ReadFile(filepath.Join(dataDir, name))
 		return strings.TrimSpace(string(b))
 	}
-	var build func(title, msg string) (*http.Request, error)
+	var build func(title, msg, click string) (*http.Request, error)
 	if relay := strings.Fields(read("push-relay")); len(relay) == 2 {
 		url, secret := relay[0], relay[1]
-		build = func(title, msg string) (*http.Request, error) {
-			body, _ := json.Marshal(map[string]string{"title": title, "message": msg})
+		build = func(title, msg, click string) (*http.Request, error) {
+			body, _ := json.Marshal(map[string]string{"title": title, "message": msg, "click": click})
 			req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 			if err == nil {
 				req.Header.Set("Authorization", "Bearer "+secret)
@@ -361,10 +363,13 @@ func phonePush(dataDir string) func(title, msg string) {
 		}
 	} else if topic := read("ntfy-topic"); topic != "" {
 		token := read("ntfy-token")
-		build = func(title, msg string) (*http.Request, error) {
+		build = func(title, msg, click string) (*http.Request, error) {
 			req, err := http.NewRequest(http.MethodPost, "https://ntfy.sh/"+topic, strings.NewReader(msg))
 			if err == nil {
 				req.Header.Set("Title", title)
+				if click != "" {
+					req.Header.Set("Click", click)
+				}
 				req.Header.Set("Tags", "envelope")
 				if token != "" {
 					req.Header.Set("Authorization", "Bearer "+token)
@@ -377,8 +382,8 @@ func phonePush(dataDir string) func(title, msg string) {
 	}
 
 	client := &http.Client{Timeout: 15 * time.Second}
-	send := func(title, msg string) (int, error) {
-		req, err := build(title, msg)
+	send := func(title, msg, click string) (int, error) {
+		req, err := build(title, msg, click)
 		if err != nil {
 			return 0, err
 		}
@@ -389,9 +394,9 @@ func phonePush(dataDir string) func(title, msg string) {
 		resp.Body.Close()
 		return resp.StatusCode, nil
 	}
-	return func(title, msg string) {
+	return func(title, msg, click string) {
 		for attempt := 1; ; attempt++ {
-			status, err := send(title, msg)
+			status, err := send(title, msg, click)
 			if err == nil && status < 300 {
 				return
 			}
@@ -402,4 +407,13 @@ func phonePush(dataDir string) func(title, msg string) {
 			time.Sleep(20 * time.Second)
 		}
 	}
+}
+
+// readSecretFile returns the trimmed contents of DATA_DIR/name, or "" if it is missing.
+func readSecretFile(dataDir, name string) string {
+	b, err := os.ReadFile(filepath.Join(dataDir, name))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
 }

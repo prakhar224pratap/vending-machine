@@ -1,12 +1,14 @@
 package portfolio
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -32,6 +34,7 @@ func (s *Server) registerDrop(mux *http.ServeMux, prefix string) {
 	mux.HandleFunc("GET "+prefix+"/admin/drops", s.admin(s.handleInbox))
 	mux.HandleFunc("POST "+prefix+"/admin/drops/{id}/read", s.admin(s.handleRead))
 	mux.HandleFunc("POST "+prefix+"/admin/drops/{id}/reply", s.admin(s.handleReply))
+	s.registerInbox(mux, prefix)
 }
 
 func (s *Server) visitor(r *http.Request, now time.Time) string {
@@ -105,7 +108,7 @@ func (s *Server) handleDrop(w http.ResponseWriter, r *http.Request) {
 	if s.cfg.Push != nil {
 		// Only the length goes to the phone. The text stays here until I read it.
 		go s.cfg.Push("Someone left a message", fmt.Sprintf(
-			"%d characters, waiting in the dead drop. Read it with deploy/drop.sh.", utf8.RuneCountInString(body)))
+			"%d characters, waiting in the dead drop. Tap to open your inbox.", utf8.RuneCountInString(body)), s.cfg.InboxURL)
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{"ticket": ticket, "expires_days": int(UnreadTTL.Hours() / 24)})
@@ -134,20 +137,47 @@ func (s *Server) handleCheck(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"status": st, "grace_s": int(Grace.Seconds())})
 }
 
-// admin wraps my own routes. Without an admin secret they do not exist.
+// admin wraps my own dead-drop routes. They accept the hub's admin secret (deploy/drop.sh)
+// or the inbox key (the phone inbox), which opens nothing but the dead drop. Wrong keys
+// are limited per visitor. Without either secret the routes do not exist.
 func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.AdminSecret == "" {
+		if s.cfg.AdminSecret == "" && s.cfg.InboxKey == "" {
 			http.NotFound(w, r)
 			return
 		}
-		if !hub.AdminOK(s.cfg.AdminSecret, r) {
-			writeErr(w, http.StatusUnauthorized, "unauthorized")
+		if !hub.AdminOK(s.cfg.AdminSecret, r) && !inboxKeyOK(s.cfg.InboxKey, r) {
+			if s.limit(w, r, "portfolio.inbox-miss", inboxMissesPerHour, time.Hour, s.cfg.Now(), "too many wrong keys. try again in an hour") {
+				writeErr(w, http.StatusUnauthorized, "that key does not open this inbox")
+			}
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		h(w, r)
 	}
+}
+
+const inboxMissesPerHour = 10
+
+// NormalizeKey lets the inbox key be typed loosely on a phone: any case, with or
+// without the dashes and spaces.
+func NormalizeKey(k string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(k) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func inboxKeyOK(key string, r *http.Request) bool {
+	want := NormalizeKey(key)
+	if len(want) < 20 {
+		return false
+	}
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && subtle.ConstantTimeCompare([]byte(NormalizeKey(got)), []byte(want)) == 1
 }
 
 func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request) {

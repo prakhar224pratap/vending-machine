@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark">
+<title>Dead drop</title>
+<link rel="stylesheet" href="inbox.css">
+<script src="inbox.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Dead drop</h1>
+    <button type="button" id="refresh" class="quiet" hidden>Refresh</button>
+  </header>
+
+  <form id="unlock" hidden>
+    <label for="key">Inbox key</label>
+    <p class="hint">It is in <code>~/.config/vending-machine/inbox-key</code> on the laptop. This phone remembers it until you choose Forget.</p>
+    <input id="key" name="key" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx-xxxxx-xxxxx" required>
+    <p class="error" id="unlock-error" role="alert"></p>
+    <button type="submit">Open the inbox</button>
+  </form>
+
+  <section id="inbox" hidden aria-live="polite">
+    <p class="status" id="status"></p>
+    <ol id="list"></ol>
+    <p class="foot">A message is deleted from the server 10 minutes after you first read it. A reply is deleted 10 minutes after the sender collects it.</p>
+    <button type="button" id="forget" class="quiet">Forget this phone</button>
+  </section>
+
+  <noscript><p>This inbox needs JavaScript.</p></noscript>
+</main>
+
+<template id="item">
+  <li class="msg">
+    <div class="meta"><span class="state"></span><span class="when"></span></div>
+    <button type="button" class="read">Read</button>
+    <p class="text" hidden></p>
+    <p class="note" hidden></p>
+    <form class="reply" hidden>
+      <label>Your reply</label>
+      <textarea rows="4" maxlength="2000" required></textarea>
+      <button type="submit">Send reply</button>
+    </form>
+  </li>
+</template>
+</body>
+</html>

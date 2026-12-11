@@ -20,6 +20,11 @@ ssh "$REMOTE" "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/backups' '$REMOTE_DIR/se
 scp -q hub "$REMOTE:$REMOTE_DIR/hub.new"
 scp -q deploy/backup.sh "$REMOTE:$REMOTE_DIR/backup.sh"
 scp -q seed/vending.json "$REMOTE:$REMOTE_DIR/seed/vending.json"
+if [ -f ~/.config/vending-machine/inbox-key ]; then
+  # Opens the phone inbox (the dead drop only), at /portfolio/inbox.
+  scp -q ~/.config/vending-machine/inbox-key "$REMOTE:$REMOTE_DIR/data/inbox-key"
+  ssh "$REMOTE" "chmod 600 '$REMOTE_DIR/data/inbox-key'"
+fi
 if [ -f ~/.config/vending-machine/push-relay ]; then
   # The phone push goes through the relay in my Convex app (URL and secret, two lines).
   scp -q ~/.config/vending-machine/push-relay "$REMOTE:$REMOTE_DIR/data/push-relay"

@@ -17,7 +17,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 | `POST /vending/report` | One report per visitor per slip per day. Three distinct reporters flag a slip: it stops being drawn but is never deleted. |
 | `GET /portfolio/wake` | For the portfolio's `wake` shell command. Says whether this request woke the sleeping site and how long it slept, how often it woke in the last 30 days, memory and database sizes, and every kind of visitor data the hub keeps, with counts. Stores nothing. |
 | `GET /portfolio/token`, `POST /portfolio/drop`, `POST /portfolio/drop/check` | The portfolio's dead drop (shell commands `send` and `check`). A message waits, unread, until I read it once; its text is deleted 10 minutes later. My reply waits until the sender collects it once with their ticket, then is deleted 10 minutes later too. Only a SHA-256 of the 128-bit ticket is stored. Unread messages and uncollected replies go after 14 days, and the last trace of a conversation after 30. A signed form token, a honeypot and 3 messages a day per visitor keep bots out; the drop refuses new messages when 50 are unread. My phone gets a push with the message length only, never the text. |
-| `GET /portfolio/admin/drops`, `POST /portfolio/admin/drops/{id}/read`, `POST /portfolio/admin/drops/{id}/reply` | My side of the dead drop, behind the admin secret. Use `deploy/drop.sh`. |
+| `GET /portfolio/admin/drops`, `POST /portfolio/admin/drops/{id}/read`, `POST /portfolio/admin/drops/{id}/reply` | My side of the dead drop, behind the admin secret or the inbox key. Use the phone inbox (`GET /portfolio/inbox`) or `deploy/drop.sh`. |
 | `GET /vending/admin/flagged`, `POST /vending/admin/restore/{id}`, `POST /vending/admin/hide/{id}` | Moderation, behind `Authorization: Bearer <ADMIN_SECRET>`. A restored slip is marked approved, so reports no longer auto-flag it. |
 
 **Spam protection, with no CAPTCHA and no third-party calls:**
@@ -34,7 +34,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 You need Go 1.24 or newer (`sudo apt install golang-go`).
 
 ```bash
-go test ./...                        # 23 tests
+go test ./...                        # 25 tests
 go build -o hub ./cmd/hub
 DATA_DIR=data ./hub seed seed/vending.json
 DATA_DIR=data ./hub                  # API on http://127.0.0.1:8080
@@ -77,6 +77,10 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 Push this folder to a GitHub repository, for example `vending-machine`. Then, in **Settings → Pages**, set **Source** to **GitHub Actions**. `.github/workflows/pages.yml` publishes `web/` on every push to `main`, at `https://prakhar224pratap.github.io/vending-machine/`.
 
 ## The dead drop
+
+**On the phone:** tap a "Someone left a message" notification, or open `https://prakhar.alwaysdata.net/portfolio/inbox`. It asks once for the inbox key (`~/.config/vending-machine/inbox-key`, copied to `DATA_DIR/inbox-key` by `deploy.sh`), keeps it in that phone's browser, and lists, reads and answers messages. The key opens only the dead drop, not the vending machine's moderation; ten wrong keys an hour per visitor are allowed, then it stops answering. The page is served by the hub itself under a strict Content-Security-Policy.
+
+**On the laptop:**
 
 ```bash
 deploy/drop.sh                       # list: state and length, never the text

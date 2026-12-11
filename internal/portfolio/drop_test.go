@@ -17,6 +17,7 @@ import (
 )
 
 const testAdmin = "test-admin-secret-0123456789"
+const testInboxKey = "abcde-fghij-klmno-pqrst"
 
 type dropHarness struct {
 	t      *testing.T
@@ -45,10 +46,11 @@ func newDropHarness(t *testing.T) *dropHarness {
 	NewServer(Config{
 		Hub: h, Drops: store, Secret: []byte("test-secret-test-secret-test-secret"),
 		AdminSecret: testAdmin, TrustProxy: true,
-		Now: func() time.Time { return d.now },
-		Push: func(title, msg string) {
+		Now:      func() time.Time { return d.now },
+		InboxKey: testInboxKey, InboxURL: "https://hub.test/portfolio/inbox",
+		Push: func(title, msg, click string) {
 			d.mu.Lock()
-			d.pushed = append(d.pushed, title+"|"+msg)
+			d.pushed = append(d.pushed, title+"|"+msg+"|"+click)
 			d.mu.Unlock()
 		},
 	}).Register(mux, "/portfolio")
@@ -165,7 +167,8 @@ func TestDeadDropLifecycle(t *testing.T) {
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if len(d.pushed) != 1 || strings.Contains(d.pushed[0], "receipt") || !strings.Contains(d.pushed[0], "25 characters") {
+	if len(d.pushed) != 1 || strings.Contains(d.pushed[0], "receipt") || !strings.Contains(d.pushed[0], "25 characters") ||
+		!strings.HasSuffix(d.pushed[0], "|https://hub.test/portfolio/inbox") {
 		t.Fatalf("push = %q (want the length only)", d.pushed)
 	}
 }
@@ -236,5 +239,51 @@ func TestDeadDropCapAndExpiry(t *testing.T) {
 	unread, _, err := d.store.Waiting(ctx, d.now)
 	if err != nil || unread != 1 {
 		t.Fatalf("waiting = %d, %v", unread, err)
+	}
+}
+
+func TestInboxKeyOpensOnlyTheDrop(t *testing.T) {
+	d := newDropHarness(t)
+	get := func(auth string) int {
+		req := httptest.NewRequest("GET", "/portfolio/admin/drops", nil)
+		req.Header.Set("X-Real-IP", "7.7.7.7")
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		d.mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, k := range []string{testInboxKey, "ABCDE FGHIJ KLMNO PQRST", "abcdefghijklmnopqrst"} {
+		if code := get("Bearer " + k); code != 200 {
+			t.Fatalf("key %q: %d", k, code)
+		}
+	}
+	if code := get("Bearer " + testAdmin); code != 200 {
+		t.Fatalf("admin secret: %d", code)
+	}
+	for i := range inboxMissesPerHour {
+		if code := get("Bearer wrong-key-wrong-key-x"); code != 401 {
+			t.Fatalf("wrong key %d: %d", i, code)
+		}
+	}
+	if code := get("Bearer wrong-key-wrong-key-x"); code != 429 {
+		t.Fatalf("wrong keys should be limited: %d", code)
+	}
+}
+
+func TestInboxPage(t *testing.T) {
+	d := newDropHarness(t)
+	for path, want := range map[string]string{
+		"/portfolio/inbox": "text/html", "/portfolio/inbox.js": "text/javascript", "/portfolio/inbox.css": "text/css",
+	} {
+		rec := httptest.NewRecorder()
+		d.mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), want) {
+			t.Fatalf("%s: %d %q", path, rec.Code, rec.Header().Get("Content-Type"))
+		}
+		if !strings.Contains(rec.Header().Get("Content-Security-Policy"), "default-src 'none'") {
+			t.Fatalf("%s: no strict CSP", path)
+		}
 	}
 }

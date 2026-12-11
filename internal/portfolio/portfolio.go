@@ -34,11 +34,14 @@ type Config struct {
 	Files    []string // database files whose size `wake` reports
 	Now      func() time.Time
 
-	TrustProxy  bool                    // read the visitor IP from X-Real-IP (Alwaysdata's proxy)
-	Secret      []byte                  // signs form tokens and salts visitor hashes
-	AdminSecret string                  // Bearer token for /admin; empty turns admin routes off
-	Drops       *Store                  // the dead drop; nil leaves it out
-	Push        func(title, msg string) // tells my phone a drop arrived; never sees the text
+	TrustProxy  bool   // read the visitor IP from X-Real-IP (Alwaysdata's proxy)
+	Secret      []byte // signs form tokens and salts visitor hashes
+	AdminSecret string // Bearer token for /admin; empty turns admin routes off
+	InboxKey    string // opens only the dead drop's admin routes, for the phone inbox
+	InboxURL    string // where a tapped notification leads (the inbox page)
+	Drops       *Store // the dead drop; nil leaves it out
+	// Push tells my phone a drop arrived, with a link to tap. It never sees the text.
+	Push func(title, msg, click string)
 }
 
 type Server struct{ cfg Config }
