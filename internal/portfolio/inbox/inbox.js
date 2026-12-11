@@ -105,5 +105,29 @@
   $('#forget').addEventListener('click', () => showUnlock('This phone no longer has the key.'));
   document.addEventListener('visibilitychange', () => { if (!document.hidden && localStorage.getItem(KEY)) load(); });
 
-  if (localStorage.getItem(KEY)) load(); else showUnlock();
+  // A pairing link from the laptop (deploy/drop.sh pair): trade its one-time code for the
+  // key, then drop the code from the address bar.
+  async function pair(code) {
+    history.replaceState(null, '', location.pathname);
+    status.textContent = '';
+    try {
+      const res = await fetch('./inbox/pair', {
+        method: 'POST', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `the server answered ${res.status}`);
+      localStorage.setItem(KEY, data.key);
+      load();
+    } catch (e) {
+      if (localStorage.getItem(KEY)) load();
+      else showUnlock(`${e.message[0].toUpperCase()}${e.message.slice(1)}. Run deploy/drop.sh pair on the laptop for a new link.`);
+    }
+  }
+
+  const code = (location.hash.match(/^#pair=([a-z2-7]{26})$/i) || [])[1];
+  if (code) pair(code);
+  else if (localStorage.getItem(KEY)) load();
+  else showUnlock();
 })();

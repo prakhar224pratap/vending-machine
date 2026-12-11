@@ -3,6 +3,7 @@
 #   deploy/drop.sh                 list messages (state and length only)
 #   deploy/drop.sh read <id>       show one message; its text is deleted 10 minutes later
 #   deploy/drop.sh reply <id> "…"  leave a reply; the sender collects it once with their ticket
+#   deploy/drop.sh pair            send my phone a one-time link that unlocks the phone inbox
 # The admin secret is read the same way as deploy/admin.sh.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
@@ -31,6 +32,16 @@ print(d["message"])
 print(f"\n(deleted from the server {d['deleted_in_s'] // 60} minutes after your first read)")
 PY
 )
+PAIR_PY=$(cat <<'PY'
+import json, sys
+d = json.load(sys.stdin)
+if d.get("pushed"):
+    print("sent to your phone. tap the notification within 10 minutes; the link works once.")
+else:
+    print("no phone push is set up. open this on the phone within 10 minutes:")
+    print(d["link"])
+PY
+)
 
 case "${1:-list}" in
   list) curl -fsS "${auth[@]}" "$API" | python3 -c "$LIST_PY" ;;
@@ -42,5 +53,7 @@ case "${1:-list}" in
     [[ -n "${3:-}" ]] || { echo "usage: $0 reply <id> \"your reply\"" >&2; exit 2; }
     body=$(python3 -c 'import json, sys; print(json.dumps({"reply": sys.argv[1]}))' "$3")
     curl -fsS -X POST "${auth[@]}" -H "Content-Type: application/json" -d "$body" "$API/$2/reply"; echo ;;
-  *) sed -n '2,6p' "$0"; exit 2 ;;
+  pair)
+    curl -fsS -X POST "${auth[@]}" "${API%/drops}/pair" | python3 -c "$PAIR_PY" ;;
+  *) sed -n '2,7p' "$0"; exit 2 ;;
 esac

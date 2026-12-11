@@ -287,3 +287,53 @@ func TestInboxPage(t *testing.T) {
 		}
 	}
 }
+
+func TestPairingPutsTheKeyOnAPhoneOnce(t *testing.T) {
+	d := newDropHarness(t)
+	start := func(auth string) (int, map[string]any) {
+		req := httptest.NewRequest("POST", "/portfolio/admin/pair", nil)
+		req.Header.Set("Authorization", auth)
+		rec := httptest.NewRecorder()
+		d.mux.ServeHTTP(rec, req)
+		out := map[string]any{}
+		json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	// Only the laptop's admin secret may ask for a link, not the inbox key.
+	if code, _ := start("Bearer " + testInboxKey); code != 401 {
+		t.Fatalf("inbox key started pairing: %d", code)
+	}
+	code, out := start("Bearer " + testAdmin)
+	link, _ := out["link"].(string)
+	if code != 200 || !strings.HasPrefix(link, "https://hub.test/portfolio/inbox#pair=") {
+		t.Fatalf("start: %d %v", code, out)
+	}
+	pairCode := strings.TrimPrefix(link, "https://hub.test/portfolio/inbox#pair=")
+
+	redeem := func(c string) (int, map[string]any) {
+		return d.do("POST", "/portfolio/inbox/pair", "4.4.4.4", map[string]any{"code": c}, false)
+	}
+	if code, _ := redeem("not-the-code"); code != 410 {
+		t.Fatalf("wrong code: %d", code)
+	}
+	code, out = redeem(pairCode)
+	if code != 200 || out["key"] != testInboxKey {
+		t.Fatalf("redeem: %d %v", code, out)
+	}
+	if code, _ := redeem(pairCode); code != 410 {
+		t.Fatalf("a used code worked twice: %d", code)
+	}
+
+	// A code expires, and a new one replaces the old.
+	_, out = start("Bearer " + testAdmin)
+	old := strings.TrimPrefix(out["link"].(string), "https://hub.test/portfolio/inbox#pair=")
+	_, out = start("Bearer " + testAdmin)
+	fresh := strings.TrimPrefix(out["link"].(string), "https://hub.test/portfolio/inbox#pair=")
+	if code, _ := redeem(old); code != 410 {
+		t.Fatalf("a replaced code still worked: %d", code)
+	}
+	d.now = d.now.Add(PairTTL + time.Second)
+	if code, _ := redeem(fresh); code != 410 {
+		t.Fatalf("an expired code worked: %d", code)
+	}
+}

@@ -44,7 +44,10 @@ type Config struct {
 	Push func(title, msg, click string)
 }
 
-type Server struct{ cfg Config }
+type Server struct {
+	cfg  Config
+	pair pairing
+}
 
 func NewServer(cfg Config) *Server {
 	if cfg.Now == nil {

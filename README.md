@@ -18,6 +18,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 | `GET /portfolio/wake` | For the portfolio's `wake` shell command. Says whether this request woke the sleeping site and how long it slept, how often it woke in the last 30 days, memory and database sizes, and every kind of visitor data the hub keeps, with counts. Stores nothing. |
 | `GET /portfolio/token`, `POST /portfolio/drop`, `POST /portfolio/drop/check` | The portfolio's dead drop (shell commands `send` and `check`). A message waits, unread, until I read it once; its text is deleted 10 minutes later. My reply waits until the sender collects it once with their ticket, then is deleted 10 minutes later too. Only a SHA-256 of the 128-bit ticket is stored. Unread messages and uncollected replies go after 14 days, and the last trace of a conversation after 30. A signed form token, a honeypot and 3 messages a day per visitor keep bots out; the drop refuses new messages when 50 are unread. My phone gets a push with the message length only, never the text. |
 | `GET /portfolio/admin/drops`, `POST /portfolio/admin/drops/{id}/read`, `POST /portfolio/admin/drops/{id}/reply` | My side of the dead drop, behind the admin secret or the inbox key. Use the phone inbox (`GET /portfolio/inbox`) or `deploy/drop.sh`. |
+| `POST /portfolio/admin/pair`, `POST /portfolio/inbox/pair` | Phone pairing: the first (admin secret only) pushes a one-time link to my phone; the second trades its code for the inbox key, once, within 10 minutes. |
 | `GET /vending/admin/flagged`, `POST /vending/admin/restore/{id}`, `POST /vending/admin/hide/{id}` | Moderation, behind `Authorization: Bearer <ADMIN_SECRET>`. A restored slip is marked approved, so reports no longer auto-flag it. |
 
 **Spam protection, with no CAPTCHA and no third-party calls:**
@@ -34,7 +35,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 You need Go 1.24 or newer (`sudo apt install golang-go`).
 
 ```bash
-go test ./...                        # 25 tests
+go test ./...                        # 26 tests
 go build -o hub ./cmd/hub
 DATA_DIR=data ./hub seed seed/vending.json
 DATA_DIR=data ./hub                  # API on http://127.0.0.1:8080
@@ -78,7 +79,7 @@ Push this folder to a GitHub repository, for example `vending-machine`. Then, in
 
 ## The dead drop
 
-**On the phone:** tap a "Someone left a message" notification, or open `https://prakhar.alwaysdata.net/portfolio/inbox`. It asks once for the inbox key (`~/.config/vending-machine/inbox-key`, copied to `DATA_DIR/inbox-key` by `deploy.sh`), keeps it in that phone's browser, and lists, reads and answers messages. The key opens only the dead drop, not the vending machine's moderation; ten wrong keys an hour per visitor are allowed, then it stops answering. The page is served by the hub itself under a strict Content-Security-Policy.
+**On the phone:** tap a "Someone left a message" notification, or open `https://prakhar.alwaysdata.net/portfolio/inbox`. The first time, pair the phone: run `deploy/drop.sh pair` on the laptop and tap the "Connect this phone" notification. The link carries a one-time code (valid 10 minutes, usable once, kept in the URL fragment so it never reaches a log) that the page trades for the inbox key (`~/.config/vending-machine/inbox-key`, copied to `DATA_DIR/inbox-key` by `deploy.sh`). Typing the key also works. The page keeps the key in that phone's browser, and lists, reads and answers messages. The key opens only the dead drop, not the vending machine's moderation; ten wrong keys an hour per visitor are allowed, then it stops answering. The page is served by the hub itself under a strict Content-Security-Policy.
 
 **On the laptop:**
 
@@ -86,6 +87,7 @@ Push this folder to a GitHub repository, for example `vending-machine`. Then, in
 deploy/drop.sh                       # list: state and length, never the text
 deploy/drop.sh read 3                # show message 3; its text is deleted 10 minutes later
 deploy/drop.sh reply 3 "Thanks, ..." # the sender collects it with their ticket
+deploy/drop.sh pair                  # push a one-time link that unlocks the phone inbox
 ```
 
 New messages ping my phone with the length only, never the text. ntfy.sh refuses anonymous pushes from Alwaysdata's shared IP (429), so the hub sends them through a small relay in the DWC monitor's Convex app (`dwc-monitor/convex-app/convex/http.ts`), which forwards to a private ntfy topic that only Convex knows. The relay needs a Bearer secret and can't post anywhere else.

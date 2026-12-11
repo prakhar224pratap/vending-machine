@@ -18,7 +18,7 @@
 
   <form id="unlock" hidden>
     <label for="key">Inbox key</label>
-    <p class="hint">It is in <code>~/.config/vending-machine/inbox-key</code> on the laptop. This phone remembers it until you choose Forget.</p>
+    <p class="hint">Easiest: on the laptop, run <code>deploy/drop.sh pair</code> and tap the notification that arrives. Or type the key from <code>~/.config/vending-machine/inbox-key</code>. This phone remembers it until you choose Forget.</p>
     <input id="key" name="key" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="xxxxx-xxxxx-xxxxx-xxxxx" required>
     <p class="error" id="unlock-error" role="alert"></p>
     <button type="submit">Open the inbox</button>

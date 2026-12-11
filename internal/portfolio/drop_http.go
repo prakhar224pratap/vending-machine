@@ -35,6 +35,8 @@ func (s *Server) registerDrop(mux *http.ServeMux, prefix string) {
 	mux.HandleFunc("POST "+prefix+"/admin/drops/{id}/read", s.admin(s.handleRead))
 	mux.HandleFunc("POST "+prefix+"/admin/drops/{id}/reply", s.admin(s.handleReply))
 	s.registerInbox(mux, prefix)
+	mux.HandleFunc("POST "+prefix+"/admin/pair", s.handlePairStart)
+	mux.HandleFunc("POST "+prefix+"/inbox/pair", s.handlePairRedeem)
 }
 
 func (s *Server) visitor(r *http.Request, now time.Time) string {
