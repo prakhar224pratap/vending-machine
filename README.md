@@ -84,7 +84,11 @@ deploy/drop.sh read 3                # show message 3; its text is deleted 10 mi
 deploy/drop.sh reply 3 "Thanks, ..." # the sender collects it with their ticket
 ```
 
-New messages ping my phone through a private [ntfy](https://ntfy.sh) topic, kept in `~/.config/vending-machine/ntfy-topic` and copied to `DATA_DIR/ntfy-topic` by `deploy.sh` (a file, not an environment variable, because Alwaysdata copies a site's environment into its site log). Subscribe to that topic in the ntfy app. Without the file there is no push. Anonymous ntfy publishing is limited per IP, and Alwaysdata's outbound IP is shared with other sites, so pushes from the server often get refused (429). Put an ntfy access token in `~/.config/vending-machine/ntfy-token` and redeploy: requests with a token are limited per account. A failed push is retried once after 20 s; the message stays in the drop either way.
+New messages ping my phone with the length only, never the text. ntfy.sh refuses anonymous pushes from Alwaysdata's shared IP (429), so the hub sends them through a small relay in the DWC monitor's Convex app (`dwc-monitor/convex-app/convex/http.ts`), which forwards to a private ntfy topic that only Convex knows. The relay needs a Bearer secret and can't post anywhere else.
+
+- `~/.config/vending-machine/push-relay`: the relay URL and its secret, two lines. `deploy.sh` copies it to `DATA_DIR/push-relay` (mode 600; a file, not an environment variable, because Alwaysdata copies a site's environment into its site log).
+- Convex settings: `RELAY_SECRET` (the same secret) and `RELAY_NTFY_TOPIC` (the topic, also in `~/.config/vending-machine/ntfy-topic`). Subscribe to that topic in the ntfy app.
+- Without a relay file, the hub falls back to `DATA_DIR/ntfy-topic` (and an optional `ntfy-token`) and pushes to ntfy.sh directly. A failed push is retried once after 20 s; the message stays in the drop either way.
 
 `portfolio.db` uses SQLite's `secure_delete`, so deleted text is overwritten on disk, and `backup.sh` deliberately leaves it out: a backup would keep what the dead drop promises to delete. Alwaysdata's own nightly backups of the home folder (kept 3 days) can still hold a copy, and the page says so.
 

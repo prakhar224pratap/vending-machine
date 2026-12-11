@@ -20,6 +20,11 @@ ssh "$REMOTE" "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/backups' '$REMOTE_DIR/se
 scp -q hub "$REMOTE:$REMOTE_DIR/hub.new"
 scp -q deploy/backup.sh "$REMOTE:$REMOTE_DIR/backup.sh"
 scp -q seed/vending.json "$REMOTE:$REMOTE_DIR/seed/vending.json"
+if [ -f ~/.config/vending-machine/push-relay ]; then
+  # The phone push goes through the relay in my Convex app (URL and secret, two lines).
+  scp -q ~/.config/vending-machine/push-relay "$REMOTE:$REMOTE_DIR/data/push-relay"
+  ssh "$REMOTE" "chmod 600 '$REMOTE_DIR/data/push-relay'"
+fi
 if [ -f ~/.config/vending-machine/ntfy-topic ]; then
   # The dead drop pings my phone through this private ntfy topic (length only, never text).
   scp -q ~/.config/vending-machine/ntfy-topic "$REMOTE:$REMOTE_DIR/data/ntfy-topic"

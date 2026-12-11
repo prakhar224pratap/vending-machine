@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -119,7 +120,7 @@ func serve(store *vending.Store, dataDir string) error {
 		AdminSecret: cfg.AdminSecret,
 		TrustProxy:  cfg.TrustProxy,
 		Drops:       drops,
-		Push:        ntfyPush(dataDir),
+		Push:        phonePush(dataDir),
 		Holdings: func(ctx context.Context, _ time.Time) ([]portfolio.Holding, error) {
 			v, err := store.Holdings(ctx)
 			return []portfolio.Holding{
@@ -333,30 +334,53 @@ func (b *binaryWatch) wrap(next http.Handler) http.Handler {
 	})
 }
 
-// ntfyPush returns a function that pings my phone through ntfy.sh, or nil when
-// DATA_DIR/ntfy-topic does not exist. The topic name is the only key, so it lives in a
-// file (mode 600), not the environment, which Alwaysdata copies into its site log.
-func ntfyPush(dataDir string) func(title, msg string) {
-	raw, err := os.ReadFile(filepath.Join(dataDir, "ntfy-topic"))
-	topic := strings.TrimSpace(string(raw))
-	if err != nil || topic == "" {
+// phonePush returns a function that pings my phone, or nil if nothing is set up.
+//
+// ntfy.sh refuses anonymous pushes from Alwaysdata's shared IP (429), so the preferred
+// route is DATA_DIR/push-relay: two lines, the URL of the relay in my Convex app and its
+// Bearer secret. Convex forwards to a topic only it knows. Failing that, DATA_DIR/ntfy-topic
+// (plus an optional DATA_DIR/ntfy-token) pushes to ntfy.sh directly. These are files
+// (mode 600), not environment variables, because Alwaysdata copies a site's environment
+// into its site log.
+func phonePush(dataDir string) func(title, msg string) {
+	read := func(name string) string {
+		b, _ := os.ReadFile(filepath.Join(dataDir, name))
+		return strings.TrimSpace(string(b))
+	}
+	var build func(title, msg string) (*http.Request, error)
+	if relay := strings.Fields(read("push-relay")); len(relay) == 2 {
+		url, secret := relay[0], relay[1]
+		build = func(title, msg string) (*http.Request, error) {
+			body, _ := json.Marshal(map[string]string{"title": title, "message": msg})
+			req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+			if err == nil {
+				req.Header.Set("Authorization", "Bearer "+secret)
+				req.Header.Set("Content-Type", "application/json")
+			}
+			return req, err
+		}
+	} else if topic := read("ntfy-topic"); topic != "" {
+		token := read("ntfy-token")
+		build = func(title, msg string) (*http.Request, error) {
+			req, err := http.NewRequest(http.MethodPost, "https://ntfy.sh/"+topic, strings.NewReader(msg))
+			if err == nil {
+				req.Header.Set("Title", title)
+				req.Header.Set("Tags", "envelope")
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+			}
+			return req, err
+		}
+	} else {
 		return nil
 	}
-	// Anonymous publishing is rate-limited per IP, and Alwaysdata's outbound IP is shared
-	// with every other site on the server, so it often gets 429. An ntfy access token
-	// (DATA_DIR/ntfy-token) is limited per account instead.
-	tok, _ := os.ReadFile(filepath.Join(dataDir, "ntfy-token"))
-	token := strings.TrimSpace(string(tok))
-	client := &http.Client{Timeout: 5 * time.Second}
+
+	client := &http.Client{Timeout: 15 * time.Second}
 	send := func(title, msg string) (int, error) {
-		req, err := http.NewRequest(http.MethodPost, "https://ntfy.sh/"+topic, strings.NewReader(msg))
+		req, err := build(title, msg)
 		if err != nil {
 			return 0, err
-		}
-		req.Header.Set("Title", title)
-		req.Header.Set("Tags", "envelope")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
