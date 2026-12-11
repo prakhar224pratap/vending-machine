@@ -1,8 +1,9 @@
-package vending
+package hub
 
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -77,4 +78,13 @@ func CheckFormToken(secret []byte, token string, now time.Time, minAge time.Dura
 		return errTokenBad
 	}
 	return nil
+}
+
+// AdminOK reports whether the request carries `Authorization: Bearer <secret>`.
+// An empty secret turns admin routes off.
+func AdminOK(secret string, r *http.Request) bool {
+	if secret == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+secret)) == 1
 }

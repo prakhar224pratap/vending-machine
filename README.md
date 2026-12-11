@@ -6,7 +6,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 - **Back end** (`cmd/hub`, `internal/...`): one small Go server with SQLite, run as a single Alwaysdata site. It's a hub: the vending machine lives under `/vending`, the portfolio site ([prakhar224pratap.github.io](https://prakhar224pratap.github.io)) under `/portfolio`, and more projects can be mounted beside them under their own path.
   - `internal/hub`: shared by every project. Rate limits kept in `hub.db`, so a nap doesn't reset them, and a record of each start and stop.
   - `internal/vending`: the vending machine, in `vending.db`.
-  - `internal/portfolio`: the portfolio's endpoints.
+  - `internal/portfolio`: the portfolio's endpoints (`wake`, `knock` and the dead drop), in `portfolio.db`.
 
 ## How it works
 
@@ -16,6 +16,8 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 | `POST /vending/swap` | Validates the slip, stores it and draws a different active slip from the same slot in one transaction. The draw is random, weighted `1/sqrt(served+1)`, so new slips surface fast but nobody can predict the next one. It skips your own slips and the last 30 you've seen (kept in the browser's localStorage). |
 | `POST /vending/report` | One report per visitor per slip per day. Three distinct reporters flag a slip: it stops being drawn but is never deleted. |
 | `GET /portfolio/wake` | For the portfolio's `wake` shell command. Says whether this request woke the sleeping site and how long it slept, how often it woke in the last 30 days, memory and database sizes, and every kind of visitor data the hub keeps, with counts. Stores nothing. |
+| `GET /portfolio/token`, `POST /portfolio/drop`, `POST /portfolio/drop/check` | The portfolio's dead drop (shell commands `send` and `check`). A message waits, unread, until I read it once; its text is deleted 10 minutes later. My reply waits until the sender collects it once with their ticket, then is deleted 10 minutes later too. Only a SHA-256 of the 128-bit ticket is stored. Unread messages and uncollected replies go after 14 days, and the last trace of a conversation after 30. A signed form token, a honeypot and 3 messages a day per visitor keep bots out; the drop refuses new messages when 50 are unread. My phone gets a push with the message length only, never the text. |
+| `GET /portfolio/admin/drops`, `POST /portfolio/admin/drops/{id}/read`, `POST /portfolio/admin/drops/{id}/reply` | My side of the dead drop, behind the admin secret. Use `deploy/drop.sh`. |
 | `GET /vending/admin/flagged`, `POST /vending/admin/restore/{id}`, `POST /vending/admin/hide/{id}` | Moderation, behind `Authorization: Bearer <ADMIN_SECRET>`. A restored slip is marked approved, so reports no longer auto-flag it. |
 
 **Spam protection, with no CAPTCHA and no third-party calls:**
@@ -32,7 +34,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 You need Go 1.24 or newer (`sudo apt install golang-go`).
 
 ```bash
-go test ./...                        # 20 tests
+go test ./...                        # 23 tests
 go build -o hub ./cmd/hub
 DATA_DIR=data ./hub seed seed/vending.json
 DATA_DIR=data ./hub                  # API on http://127.0.0.1:8080
@@ -46,7 +48,7 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 | Variable | Default | Meaning |
 |---|---|---|
 | `IP`, `PORT` | `127.0.0.1`, `8080` | Alwaysdata sets these for you. |
-| `DATA_DIR` | `data` | Where `vending.db`, `hub.db` and the generated `secret` file live. |
+| `DATA_DIR` | `data` | Where `vending.db`, `hub.db`, `portfolio.db`, the generated `secret` file and the optional `admin-secret` and `ntfy-topic` files live. |
 | `ALLOWED_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated sites allowed to call the API (CORS). `https://prakhar224pratap.github.io` covers both the vending machine and the portfolio. |
 | `ADMIN_SECRET` | empty (admin off) | At least 24 characters. Better left unset: `deploy.sh` copies the git-ignored `.admin-secret` file to `DATA_DIR/admin-secret` (mode 600), which wins over the variable. Alwaysdata writes a site's environment into its site log on every start, so a secret set there ends up in `~/admin/logs/sites/`. |
 | `MODERATION_MODE` | `live` | `queue` holds new slips until you restore them. |
@@ -73,6 +75,18 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 ### 2. GitHub Pages (the page)
 
 Push this folder to a GitHub repository, for example `vending-machine`. Then, in **Settings → Pages**, set **Source** to **GitHub Actions**. `.github/workflows/pages.yml` publishes `web/` on every push to `main`, at `https://prakhar224pratap.github.io/vending-machine/`.
+
+## The dead drop
+
+```bash
+deploy/drop.sh                       # list: state and length, never the text
+deploy/drop.sh read 3                # show message 3; its text is deleted 10 minutes later
+deploy/drop.sh reply 3 "Thanks, ..." # the sender collects it with their ticket
+```
+
+New messages ping my phone through a private [ntfy](https://ntfy.sh) topic, kept in `~/.config/vending-machine/ntfy-topic` and copied to `DATA_DIR/ntfy-topic` by `deploy.sh` (a file, not an environment variable, because Alwaysdata copies a site's environment into its site log). Subscribe to that topic in the ntfy app. Without the file there is no push. Anonymous ntfy publishing is limited per IP, and Alwaysdata's outbound IP is shared with other sites, so pushes from the server often get refused (429). Put an ntfy access token in `~/.config/vending-machine/ntfy-token` and redeploy: requests with a token are limited per account. A failed push is retried once after 20 s; the message stays in the drop either way.
+
+`portfolio.db` uses SQLite's `secure_delete`, so deleted text is overwritten on disk, and `backup.sh` deliberately leaves it out: a backup would keep what the dead drop promises to delete. Alwaysdata's own nightly backups of the home folder (kept 3 days) can still hold a copy, and the page says so.
 
 ## Moderation
 

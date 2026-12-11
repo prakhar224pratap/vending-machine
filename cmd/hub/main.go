@@ -106,9 +106,20 @@ func serve(store *vending.Store, dataDir string) error {
 		w.Write([]byte(`{"ok":true}` + "\n"))
 	})
 	vending.NewServer(store, cfg).Register(mux, "/vending")
+	portPath := filepath.Join(dataDir, "portfolio.db")
+	drops, err := portfolio.OpenStore(portPath)
+	if err != nil {
+		return err
+	}
+	defer drops.Close()
 	portfolio.NewServer(portfolio.Config{
-		Hub:   h,
-		Files: []string{hubPath, filepath.Join(dataDir, "vending.db")},
+		Hub:         h,
+		Files:       []string{hubPath, filepath.Join(dataDir, "vending.db"), portPath},
+		Secret:      secret,
+		AdminSecret: cfg.AdminSecret,
+		TrustProxy:  cfg.TrustProxy,
+		Drops:       drops,
+		Push:        ntfyPush(dataDir),
 		Holdings: func(ctx context.Context, _ time.Time) ([]portfolio.Holding, error) {
 			v, err := store.Holdings(ctx)
 			return []portfolio.Holding{
@@ -320,4 +331,51 @@ func (b *binaryWatch) wrap(next http.Handler) http.Handler {
 			close(b.changed)
 		}
 	})
+}
+
+// ntfyPush returns a function that pings my phone through ntfy.sh, or nil when
+// DATA_DIR/ntfy-topic does not exist. The topic name is the only key, so it lives in a
+// file (mode 600), not the environment, which Alwaysdata copies into its site log.
+func ntfyPush(dataDir string) func(title, msg string) {
+	raw, err := os.ReadFile(filepath.Join(dataDir, "ntfy-topic"))
+	topic := strings.TrimSpace(string(raw))
+	if err != nil || topic == "" {
+		return nil
+	}
+	// Anonymous publishing is rate-limited per IP, and Alwaysdata's outbound IP is shared
+	// with every other site on the server, so it often gets 429. An ntfy access token
+	// (DATA_DIR/ntfy-token) is limited per account instead.
+	tok, _ := os.ReadFile(filepath.Join(dataDir, "ntfy-token"))
+	token := strings.TrimSpace(string(tok))
+	client := &http.Client{Timeout: 5 * time.Second}
+	send := func(title, msg string) (int, error) {
+		req, err := http.NewRequest(http.MethodPost, "https://ntfy.sh/"+topic, strings.NewReader(msg))
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Title", title)
+		req.Header.Set("Tags", "envelope")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+	return func(title, msg string) {
+		for attempt := 1; ; attempt++ {
+			status, err := send(title, msg)
+			if err == nil && status < 300 {
+				return
+			}
+			if attempt == 2 {
+				log.Printf("phone push failed twice (status %d, %v); the message is still in the drop", status, err)
+				return
+			}
+			time.Sleep(20 * time.Second)
+		}
+	}
 }

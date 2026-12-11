@@ -1,0 +1,240 @@
+package portfolio
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"vending/internal/hub"
+)
+
+const testAdmin = "test-admin-secret-0123456789"
+
+type dropHarness struct {
+	t      *testing.T
+	now    time.Time
+	mux    http.Handler
+	store  *Store
+	mu     sync.Mutex
+	pushed []string
+}
+
+func newDropHarness(t *testing.T) *dropHarness {
+	t.Helper()
+	dir := t.TempDir()
+	h, err := hub.Open(filepath.Join(dir, "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	store, err := OpenStore(filepath.Join(dir, "portfolio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	d := &dropHarness{t: t, now: time.Date(2026, 12, 20, 12, 0, 0, 0, hub.IST), store: store}
+	mux := http.NewServeMux()
+	NewServer(Config{
+		Hub: h, Drops: store, Secret: []byte("test-secret-test-secret-test-secret"),
+		AdminSecret: testAdmin, TrustProxy: true,
+		Now: func() time.Time { return d.now },
+		Push: func(title, msg string) {
+			d.mu.Lock()
+			d.pushed = append(d.pushed, title+"|"+msg)
+			d.mu.Unlock()
+		},
+	}).Register(mux, "/portfolio")
+	d.mux = mux
+	return d
+}
+
+func (d *dropHarness) do(method, path, ip string, body any, admin bool) (int, map[string]any) {
+	d.t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		json.NewEncoder(&buf).Encode(body)
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("X-Forwarded-For", ip)
+	if admin {
+		req.Header.Set("Authorization", "Bearer "+testAdmin)
+	}
+	rec := httptest.NewRecorder()
+	d.mux.ServeHTTP(rec, req)
+	out := map[string]any{}
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func (d *dropHarness) send(ip, msg string) (int, map[string]any) {
+	d.t.Helper()
+	_, tok := d.do("GET", "/portfolio/token", ip, nil, false)
+	d.now = d.now.Add(dropMinFormAge)
+	return d.do("POST", "/portfolio/drop", ip, map[string]any{"message": msg, "token": tok["token"]}, false)
+}
+
+func (d *dropHarness) check(ip, ticket string) (int, map[string]any) {
+	d.t.Helper()
+	code, out := d.do("POST", "/portfolio/drop/check", ip, map[string]any{"ticket": ticket}, false)
+	if st, ok := out["status"].(map[string]any); ok {
+		return code, st
+	}
+	return code, out
+}
+
+func TestDeadDropLifecycle(t *testing.T) {
+	d := newDropHarness(t)
+	code, out := d.send("1.1.1.1", "  hello,\r\n\r\n\r\n\r\nloved the receipt\u0007  ")
+	if code != 200 {
+		t.Fatalf("send: %d %v", code, out)
+	}
+	ticket := out["ticket"].(string)
+	if len(ticket) != 26 {
+		t.Fatalf("ticket %q is not 26 characters", ticket)
+	}
+	if _, st := d.check("1.1.1.1", ticket); st["state"] != "unread" {
+		t.Fatalf("fresh: %v", st)
+	}
+	// Tickets are not case sensitive and survive stray spaces.
+	if code, _ := d.check("9.9.9.9", " "+strings.ToUpper(ticket)+" "); code != 200 {
+		t.Fatalf("upper-case ticket: %d", code)
+	}
+	if code, _ := d.check("1.1.1.1", "nope"); code != 404 {
+		t.Fatalf("unknown ticket: %d", code)
+	}
+
+	// My inbox shows the length, never the text.
+	_, inbox := d.do("GET", "/portfolio/admin/drops", "", nil, true)
+	raw, _ := json.Marshal(inbox)
+	if strings.Contains(string(raw), "receipt") {
+		t.Fatal("inbox leaked the message text")
+	}
+	id := int64(inbox["drops"].([]any)[0].(map[string]any)["id"].(float64))
+	path := fmt.Sprintf("/portfolio/admin/drops/%d", id)
+
+	if code, _ := d.do("POST", path+"/reply", "", map[string]any{"reply": "too early"}, true); code != 409 {
+		t.Fatalf("reply before read: %d", code)
+	}
+	_, read := d.do("POST", path+"/read", "", nil, true)
+	if read["message"] != "hello,\n\nloved the receipt" {
+		t.Fatalf("read: %q", read["message"])
+	}
+	// Within the grace period I can read it again (the first answer may have been lost).
+	d.now = d.now.Add(5 * time.Minute)
+	if code, again := d.do("POST", path+"/read", "", nil, true); code != 200 || again["message"] == nil {
+		t.Fatalf("re-read in grace: %d %v", code, again)
+	}
+	if _, st := d.check("1.1.1.1", ticket); st["state"] != "read" || st["reply"] != nil {
+		t.Fatalf("after read: %v", st)
+	}
+	d.now = d.now.Add(Grace)
+	if code, _ := d.do("POST", path+"/read", "", nil, true); code != 409 {
+		t.Fatalf("text should be deleted after the grace period: %d", code)
+	}
+
+	if code, _ := d.do("POST", path+"/reply", "", map[string]any{"reply": "thanks! write back any time."}, true); code != 200 {
+		t.Fatalf("reply: %d", code)
+	}
+	_, st := d.check("1.1.1.1", ticket)
+	if st["state"] != "replied" || st["reply"] != "thanks! write back any time." || st["collected_at"] == nil {
+		t.Fatalf("collect: %v", st)
+	}
+	if code, _ := d.do("POST", path+"/reply", "", map[string]any{"reply": "edit"}, true); code != 409 {
+		t.Fatalf("editing a collected reply: %d", code)
+	}
+	d.now = d.now.Add(time.Minute)
+	if _, st = d.check("1.1.1.1", ticket); st["state"] != "collected" || st["reply"] == nil {
+		t.Fatalf("re-collect in grace: %v", st)
+	}
+	d.now = d.now.Add(Grace)
+	if _, st = d.check("1.1.1.1", ticket); st["state"] != "collected" || st["reply"] != nil {
+		t.Fatalf("reply should be gone after the grace period: %v", st)
+	}
+	d.now = d.now.Add(TombstoneTTL)
+	if code, _ := d.check("1.1.1.1", ticket); code != 404 {
+		t.Fatalf("tombstone should expire: %d", code)
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.pushed) != 1 || strings.Contains(d.pushed[0], "receipt") || !strings.Contains(d.pushed[0], "25 characters") {
+		t.Fatalf("push = %q (want the length only)", d.pushed)
+	}
+}
+
+func TestDeadDropGuards(t *testing.T) {
+	d := newDropHarness(t)
+
+	// Honeypot: looks like success, stores nothing.
+	_, tok := d.do("GET", "/portfolio/token", "2.2.2.2", nil, false)
+	d.now = d.now.Add(dropMinFormAge)
+	code, out := d.do("POST", "/portfolio/drop", "2.2.2.2", map[string]any{"message": "buy now", "token": tok["token"], "website": "x"}, false)
+	if code != 200 || out["ticket"] == nil {
+		t.Fatalf("honeypot: %d %v", code, out)
+	}
+	if code, _ := d.check("2.2.2.2", out["ticket"].(string)); code != 404 {
+		t.Fatal("honeypot message was stored")
+	}
+
+	// Too fast, and a forged token.
+	_, tok = d.do("GET", "/portfolio/token", "2.2.2.2", nil, false)
+	if code, _ := d.do("POST", "/portfolio/drop", "2.2.2.2", map[string]any{"message": "hello there", "token": tok["token"]}, false); code != 400 {
+		t.Fatalf("instant send: %d", code)
+	}
+	if code, _ := d.do("POST", "/portfolio/drop", "2.2.2.2", map[string]any{"message": "hello there", "token": "AAAA"}, false); code != 400 {
+		t.Fatalf("forged token: %d", code)
+	}
+	if code, _ := d.send("2.2.2.2", " a "); code != 400 {
+		t.Fatalf("too short: %d", code)
+	}
+	if code, _ := d.send("2.2.2.2", strings.Repeat("x", MessageMax+1)); code != 400 {
+		t.Fatalf("too long: %d", code)
+	}
+
+	// Three a day per visitor.
+	for i := range dropsPerDay {
+		if code, out := d.send("3.3.3.3", fmt.Sprintf("message number %d", i)); code != 200 {
+			t.Fatalf("message %d: %d %v", i, code, out)
+		}
+	}
+	if code, _ := d.send("3.3.3.3", "one too many"); code != 429 {
+		t.Fatalf("fourth message: %d", code)
+	}
+
+	// Admin routes need the secret.
+	if code, _ := d.do("GET", "/portfolio/admin/drops", "", nil, false); code != 401 {
+		t.Fatalf("inbox without secret: %d", code)
+	}
+}
+
+func TestDeadDropCapAndExpiry(t *testing.T) {
+	d := newDropHarness(t)
+	ctx := context.Background()
+	for i := range MaxUnread {
+		_, h, _ := NewTicket()
+		if err := d.store.Put(ctx, h, fmt.Sprintf("message %d", i), d.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, h, _ := NewTicket()
+	if err := d.store.Put(ctx, h, "one more", d.now); err != ErrFull {
+		t.Fatalf("over the cap: %v", err)
+	}
+	// Unread messages expire after two weeks, which frees the drop.
+	d.now = d.now.Add(UnreadTTL + time.Minute)
+	if err := d.store.Put(ctx, h, "one more", d.now); err != nil {
+		t.Fatalf("after expiry: %v", err)
+	}
+	unread, _, err := d.store.Waiting(ctx, d.now)
+	if err != nil || unread != 1 {
+		t.Fatalf("waiting = %d, %v", unread, err)
+	}
+}

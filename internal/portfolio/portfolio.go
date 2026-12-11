@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"sort"
+	"strings"
 	"time"
 
 	"vending/internal/hub"
@@ -31,6 +33,12 @@ type Config struct {
 	Holdings func(ctx context.Context, now time.Time) ([]Holding, error)
 	Files    []string // database files whose size `wake` reports
 	Now      func() time.Time
+
+	TrustProxy  bool                    // read the visitor IP from X-Forwarded-For (Alwaysdata's proxy)
+	Secret      []byte                  // signs form tokens and salts visitor hashes
+	AdminSecret string                  // Bearer token for /admin; empty turns admin routes off
+	Drops       *Store                  // the dead drop; nil leaves it out
+	Push        func(title, msg string) // tells my phone a drop arrived; never sees the text
 }
 
 type Server struct{ cfg Config }
@@ -44,6 +52,7 @@ func NewServer(cfg Config) *Server {
 
 func (s *Server) Register(mux *http.ServeMux, prefix string) {
 	mux.HandleFunc("GET "+prefix+"/wake", s.handleWake)
+	s.registerDrop(mux, prefix)
 }
 
 // A request that arrives this soon after the process started is the one that woke it:
@@ -75,6 +84,16 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 		}
 		holdings = append(holdings, more...)
 	}
+	if s.cfg.Drops != nil {
+		unread, replies, err := s.cfg.Drops.Waiting(r.Context(), now)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		holdings = append(holdings,
+			Holding{What: "messages waiting for me to read them", Rows: unread, Kept: "deleted 10 min after I read them, or after 14 days"},
+			Holding{What: "my replies waiting to be collected", Rows: replies, Kept: "deleted 10 min after collection, or after 14 days"})
+	}
 
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
@@ -101,6 +120,7 @@ func (s *Server) handleWake(w http.ResponseWriter, r *http.Request) {
 		"disk":                disk,
 		"visitor_data":        holdings,
 		"this_request":        "stored nothing",
+		"your_request":        knock(r, s.cfg.TrustProxy),
 		"host_logs":           HostLogs,
 	})
 }
@@ -124,4 +144,28 @@ func fail(w http.ResponseWriter, err error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusInternalServerError)
 	w.Write([]byte(`{"error":"something went wrong on the server"}` + "\n"))
+}
+
+// knock is what any server learns from a request before a single line of page script
+// runs. It is handed back to the visitor and not kept.
+func knock(r *http.Request, trustProxy bool) map[string]any {
+	hints := map[string]string{}
+	for _, h := range []string{"Sec-CH-UA", "Sec-CH-UA-Mobile", "Sec-CH-UA-Platform"} {
+		if v := r.Header.Get(h); v != "" {
+			hints[strings.ToLower(h)] = v
+		}
+	}
+	var names []string
+	for k := range r.Header {
+		names = append(names, strings.ToLower(k))
+	}
+	sort.Strings(names)
+	return map[string]any{
+		"ip":              hub.ClientIP(r, trustProxy),
+		"user_agent":      r.Header.Get("User-Agent"),
+		"accept_language": r.Header.Get("Accept-Language"),
+		"client_hints":    hints,
+		"privacy_signal":  r.Header.Get("Sec-GPC") == "1" || r.Header.Get("DNT") == "1",
+		"header_names":    names,
+	}
 }

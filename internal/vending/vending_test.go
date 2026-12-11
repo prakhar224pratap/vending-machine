@@ -416,11 +416,11 @@ func TestStatsCountsVisitorsAndCaches(t *testing.T) {
 
 func TestVisitorHashRotatesDaily(t *testing.T) {
 	s := []byte("k")
-	a := VisitorHash(s, "1.2.3.4", t0)
-	if a != VisitorHash(s, "1.2.3.4", t0.Add(time.Hour)) {
+	a := hub.VisitorHash(s, "1.2.3.4", t0)
+	if a != hub.VisitorHash(s, "1.2.3.4", t0.Add(time.Hour)) {
 		t.Fatal("same day should match")
 	}
-	if a == VisitorHash(s, "1.2.3.4", t0.Add(24*time.Hour)) || a == VisitorHash(s, "1.2.3.5", t0) {
+	if a == hub.VisitorHash(s, "1.2.3.4", t0.Add(24*time.Hour)) || a == hub.VisitorHash(s, "1.2.3.5", t0) {
 		t.Fatal("must differ by day and by IP")
 	}
 	if strings.Contains(a, "1.2.3.4") || len(a) != 32 {
@@ -432,10 +432,10 @@ func TestClientIP(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "127.0.0.1:5555"
 	r.Header.Set("X-Forwarded-For", "6.6.6.6, 203.0.113.7")
-	if ip := ClientIP(r, true); ip != "203.0.113.7" {
+	if ip := hub.ClientIP(r, true); ip != "203.0.113.7" {
 		t.Fatalf("proxy: %s", ip)
 	}
-	if ip := ClientIP(r, false); ip != "127.0.0.1" {
+	if ip := hub.ClientIP(r, false); ip != "127.0.0.1" {
 		t.Fatalf("direct: %s", ip)
 	}
 }

@@ -20,6 +20,16 @@ ssh "$REMOTE" "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/backups' '$REMOTE_DIR/se
 scp -q hub "$REMOTE:$REMOTE_DIR/hub.new"
 scp -q deploy/backup.sh "$REMOTE:$REMOTE_DIR/backup.sh"
 scp -q seed/vending.json "$REMOTE:$REMOTE_DIR/seed/vending.json"
+if [ -f ~/.config/vending-machine/ntfy-topic ]; then
+  # The dead drop pings my phone through this private ntfy topic (length only, never text).
+  scp -q ~/.config/vending-machine/ntfy-topic "$REMOTE:$REMOTE_DIR/data/ntfy-topic"
+  ssh "$REMOTE" "chmod 600 '$REMOTE_DIR/data/ntfy-topic'"
+fi
+if [ -f ~/.config/vending-machine/ntfy-token ]; then
+  # An ntfy access token, so pushes are limited per account, not per (shared) IP.
+  scp -q ~/.config/vending-machine/ntfy-token "$REMOTE:$REMOTE_DIR/data/ntfy-token"
+  ssh "$REMOTE" "chmod 600 '$REMOTE_DIR/data/ntfy-token'"
+fi
 if [ -f .admin-secret ]; then
   # Kept in a file, not the site's environment, which Alwaysdata copies into its site log.
   scp -q .admin-secret "$REMOTE:$REMOTE_DIR/data/admin-secret"

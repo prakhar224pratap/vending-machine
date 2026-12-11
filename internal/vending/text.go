@@ -1,18 +1,19 @@
 package vending
 
 import (
+	"vending/internal/hub"
+
 	"errors"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 // IST has no DST, so a fixed zone is exact and needs no tzdata on the server.
-var IST = time.FixedZone("IST", 5*3600+30*60)
+var IST = hub.IST
 
 var Categories = []string{"song", "quote", "tip", "snack", "wildcard"}
 

@@ -2,7 +2,6 @@ package vending
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"log"
 	"math"
@@ -101,7 +100,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		"total_swaps": st.TotalSwaps,
 		"swaps_today": st.SwapsToday,
 		"pool":        st.Pool,
-		"form_token":  NewFormToken(s.cfg.Secret, now),
+		"form_token":  hub.NewFormToken(s.cfg.Secret, now),
 	})
 }
 
@@ -127,7 +126,7 @@ func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"your_receipt": map[string]any{"id": 0, "status": StatusPending}, "drawn": nil})
 		return
 	}
-	if err := CheckFormToken(s.cfg.Secret, req.Token, now, s.cfg.MinFormAge); err != nil {
+	if err := hub.CheckFormToken(s.cfg.Secret, req.Token, now, s.cfg.MinFormAge); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -136,7 +135,7 @@ func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	visitor := VisitorHash(s.cfg.Secret, ClientIP(r, s.cfg.TrustProxy), now)
+	visitor := hub.VisitorHash(s.cfg.Secret, hub.ClientIP(r, s.cfg.TrustProxy), now)
 	ok, wait, err := s.cfg.Limits.Allow(r.Context(), "vending.swap", visitor, s.cfg.SwapsPerHour, time.Hour, now)
 	if err != nil {
 		s.fail(w, err)
@@ -178,7 +177,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &req) {
 		return
 	}
-	visitor := VisitorHash(s.cfg.Secret, ClientIP(r, s.cfg.TrustProxy), now)
+	visitor := hub.VisitorHash(s.cfg.Secret, hub.ClientIP(r, s.cfg.TrustProxy), now)
 	ok, wait, err := s.cfg.Limits.Allow(r.Context(), "vending.report", visitor, s.cfg.ReportsPerHour, time.Hour, now)
 	if err != nil {
 		s.fail(w, err)
@@ -208,8 +207,7 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 			http.NotFound(w, r)
 			return
 		}
-		want := []byte("Bearer " + s.cfg.AdminSecret)
-		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), want) != 1 {
+		if !hub.AdminOK(s.cfg.AdminSecret, r) {
 			writeError(w, http.StatusUnauthorized, "unauthorized")
 			return
 		}
