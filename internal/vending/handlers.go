@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"vending/internal/hub"
 )
 
 type Config struct {
@@ -21,6 +23,7 @@ type Config struct {
 	ReportsPerHour  int           // per visitor
 	MinFormAge      time.Duration // reject submissions faster than this after page load
 	TrustProxy      bool          // read the visitor IP from X-Forwarded-For
+	Limits          *hub.Hub      // rate limits kept in SQLite, so a nap does not reset them
 	Now             func() time.Time
 }
 
@@ -37,10 +40,8 @@ func DefaultConfig() Config {
 }
 
 type Server struct {
-	store   *Store
-	cfg     Config
-	swaps   *Limiter
-	reports *Limiter
+	store *Store
+	cfg   Config
 
 	statsMu sync.Mutex
 	stats   Stats
@@ -51,12 +52,7 @@ func NewServer(store *Store, cfg Config) *Server {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	return &Server{
-		store:   store,
-		cfg:     cfg,
-		swaps:   NewLimiter(cfg.SwapsPerHour, time.Hour),
-		reports: NewLimiter(cfg.ReportsPerHour, time.Hour),
-	}
+	return &Server{store: store, cfg: cfg}
 }
 
 // Register mounts the vending routes under prefix (e.g. "/vending").
@@ -141,7 +137,12 @@ func (s *Server) handleSwap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visitor := VisitorHash(s.cfg.Secret, ClientIP(r, s.cfg.TrustProxy), now)
-	if ok, wait := s.swaps.Allow(visitor, now); !ok {
+	ok, wait, err := s.cfg.Limits.Allow(r.Context(), "vending.swap", visitor, s.cfg.SwapsPerHour, time.Hour, now)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !ok {
 		retryAfter(w, wait)
 		writeError(w, http.StatusTooManyRequests, "the machine needs a breather. You've swapped plenty this hour, so come back later")
 		return
@@ -178,7 +179,12 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	visitor := VisitorHash(s.cfg.Secret, ClientIP(r, s.cfg.TrustProxy), now)
-	if ok, wait := s.reports.Allow(visitor, now); !ok {
+	ok, wait, err := s.cfg.Limits.Allow(r.Context(), "vending.report", visitor, s.cfg.ReportsPerHour, time.Hour, now)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if !ok {
 		retryAfter(w, wait)
 		writeError(w, http.StatusTooManyRequests, "too many reports this hour")
 		return

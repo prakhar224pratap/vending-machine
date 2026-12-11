@@ -3,7 +3,10 @@
 A vending machine for small good things. You drop in a song, a quote, a tip, a snack combo or a wildcard, and a stranger's slip prints out of the tray as a thermal receipt. You can save it as a Story-sized picture or report it.
 
 - **Front end** (`web/`): static HTML, CSS and JS, hosted on GitHub Pages.
-- **Back end** (`cmd/hub`, `internal/vending`): one small Go server with SQLite, run as a single Alwaysdata site. It's a hub: the vending machine lives under `/vending`, and future projects can be mounted beside it under their own path.
+- **Back end** (`cmd/hub`, `internal/...`): one small Go server with SQLite, run as a single Alwaysdata site. It's a hub: the vending machine lives under `/vending`, the portfolio site ([prakhar224pratap.github.io](https://prakhar224pratap.github.io)) under `/portfolio`, and more projects can be mounted beside them under their own path.
+  - `internal/hub`: shared by every project. Rate limits kept in `hub.db`, so a nap doesn't reset them, and a record of each start and stop.
+  - `internal/vending`: the vending machine, in `vending.db`.
+  - `internal/portfolio`: the portfolio's endpoints.
 
 ## How it works
 
@@ -12,23 +15,24 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 | `GET /vending/stats` | Total swaps, today's swaps (IST), active slips per slot, and a fresh form token. Counts are cached in memory for 30 s and refreshed after every swap. |
 | `POST /vending/swap` | Validates the slip, stores it and draws a different active slip from the same slot in one transaction. The draw is random, weighted `1/sqrt(served+1)`, so new slips surface fast but nobody can predict the next one. It skips your own slips and the last 30 you've seen (kept in the browser's localStorage). |
 | `POST /vending/report` | One report per visitor per slip per day. Three distinct reporters flag a slip: it stops being drawn but is never deleted. |
+| `GET /portfolio/wake` | For the portfolio's `wake` shell command. Says whether this request woke the sleeping site and how long it slept, how often it woke in the last 30 days, memory and database sizes, and every kind of visitor data the hub keeps, with counts. Stores nothing. |
 | `GET /vending/admin/flagged`, `POST /vending/admin/restore/{id}`, `POST /vending/admin/hide/{id}` | Moderation, behind `Authorization: Bearer <ADMIN_SECRET>`. A restored slip is marked approved, so reports no longer auto-flag it. |
 
 **Spam protection, with no CAPTCHA and no third-party calls:**
 - a hidden honeypot field
 - a signed form token that must be at least 1.5 s old
-- 5 swaps an hour per visitor (in memory)
+- 5 swaps an hour per visitor, kept in `hub.db` so the limit survives the site sleeping
 - plain text only: links are allowed only in the song slot, and only to Spotify, YouTube or Apple Music
 - `MODERATION_MODE=queue` to hold new slips for approval during a spam wave
 
-**Privacy:** raw IPs are never stored. A visitor is a salted hash of their IP that changes every IST day; it is used only for rate limits, reports, and not handing you back your own slip.
+**Privacy:** the hub's code never stores or logs raw IPs. A visitor is a salted hash of their IP that changes every IST day; it is used only for rate limits, reports, and not handing you back your own slip. Alwaysdata's own access logs (`~/admin/logs/http/`) do record the IP, user agent and path of every request, outside this code's control; the page footer says so.
 
 ## Run it locally
 
 You need Go 1.24 or newer (`sudo apt install golang-go`).
 
 ```bash
-go test ./...                        # 17 tests
+go test ./...                        # 20 tests
 go build -o hub ./cmd/hub
 DATA_DIR=data ./hub seed seed/vending.json
 DATA_DIR=data ./hub                  # API on http://127.0.0.1:8080
@@ -42,8 +46,8 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 | Variable | Default | Meaning |
 |---|---|---|
 | `IP`, `PORT` | `127.0.0.1`, `8080` | Alwaysdata sets these for you. |
-| `DATA_DIR` | `data` | Where `vending.db` and the generated `secret` file live. |
-| `ALLOWED_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated sites allowed to call the API (CORS). |
+| `DATA_DIR` | `data` | Where `vending.db`, `hub.db` and the generated `secret` file live. |
+| `ALLOWED_ORIGINS` | `http://localhost:8000,http://127.0.0.1:8000` | Comma-separated sites allowed to call the API (CORS). `https://prakhar224pratap.github.io` covers both the vending machine and the portfolio. |
 | `ADMIN_SECRET` | empty (admin off) | At least 24 characters. The local copy is in the git-ignored `.admin-secret` file. |
 | `MODERATION_MODE` | `live` | `queue` holds new slips until you restore them. |
 | `SWAPS_PER_HOUR` | `5` | Per visitor. |

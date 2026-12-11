@@ -21,9 +21,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"vending/internal/hub"
+	"vending/internal/portfolio"
 	"vending/internal/vending"
 )
 
@@ -63,8 +66,19 @@ func serve(store *vending.Store, dataDir string) error {
 	if err != nil {
 		return err
 	}
+	hubPath := filepath.Join(dataDir, "hub.db")
+	h, err := hub.Open(hubPath)
+	if err != nil {
+		return err
+	}
+	defer h.Close()
+	if err := h.Start(context.Background(), time.Now()); err != nil {
+		return err
+	}
+
 	cfg := vending.DefaultConfig()
 	cfg.Secret = secret
+	cfg.Limits = h
 	cfg.AdminSecret = os.Getenv("ADMIN_SECRET")
 	cfg.ModerationMode = env("MODERATION_MODE", "live")
 	if cfg.ModerationMode != "live" && cfg.ModerationMode != "queue" {
@@ -87,13 +101,25 @@ func serve(store *vending.Store, dataDir string) error {
 		w.Write([]byte(`{"ok":true}` + "\n"))
 	})
 	vending.NewServer(store, cfg).Register(mux, "/vending")
-	// Future projects: mount them here, e.g. portfolio.NewServer(...).Register(mux, "/portfolio").
+	portfolio.NewServer(portfolio.Config{
+		Hub:   h,
+		Files: []string{hubPath, filepath.Join(dataDir, "vending.db")},
+		Holdings: func(ctx context.Context, _ time.Time) ([]portfolio.Holding, error) {
+			v, err := store.Holdings(ctx)
+			return []portfolio.Holding{
+				{What: "vending slips people fed in, with a scrambled daily code", Rows: v.Slips, Kept: "until I hide them"},
+				{What: "vending reports, with a scrambled daily code", Rows: v.Reports, Kept: "kept with the slip"},
+			}, err
+		},
+	}).Register(mux, "/portfolio")
+	// Future projects: mount them here under their own prefix.
 
+	upgrade := watchBinary()
 	origins := splitList(env("ALLOWED_ORIGINS", "http://localhost:8000,http://127.0.0.1:8000"))
 	addr := net.JoinHostPort(env("IP", "127.0.0.1"), env("PORT", "8080"))
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           logRequests(cors(origins, mux)),
+		Handler:           h.Track(upgrade.wrap(logRequests(cors(origins, mux)))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -111,12 +137,21 @@ func serve(store *vending.Store, dataDir string) error {
 	case err := <-errc:
 		return err
 	case <-ctx.Done():
+	case <-upgrade.changed:
+		// deploy.sh replaced the binary. From SSH we cannot signal this process (Alwaysdata
+		// keeps site processes apart), so it exits by itself and the next request starts
+		// the new binary.
+		log.Print("a new binary was installed; restarting")
 	}
 	// Alwaysdata sends SIGTERM and waits 30 s before SIGKILL.
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	log.Print("shutting down")
-	return srv.Shutdown(shutdown)
+	err = srv.Shutdown(shutdown)
+	if serr := h.Stop(context.Background(), time.Now()); serr != nil {
+		log.Printf("record stop: %v", serr)
+	}
+	return err
 }
 
 // loadSecret keeps one random secret in the data dir so form tokens and daily visitor
@@ -227,7 +262,7 @@ func index(w http.ResponseWriter, r *http.Request) {
 <body style="font:16px/1.5 ui-monospace,monospace;max-width:36rem;margin:3rem auto;padding:0 1rem">
 <h1 style="font-size:1.2rem">API hub</h1>
 <p>Small backend for a few personal projects. Nothing to see here.</p>
-<ul><li><code>/vending</code>: Give One, Get One vending machine</li><li><code>/healthz</code>: status</li></ul>
+<ul><li><code>/vending</code>: Give One, Get One vending machine</li><li><code>/portfolio</code>: prakhar224pratap.github.io</li><li><code>/healthz</code>: status</li></ul>
 </body>`)
 }
 
@@ -246,4 +281,38 @@ func splitList(s string) []string {
 		}
 	}
 	return out
+}
+
+// binaryWatch notices when the hub's own executable is replaced on disk. It checks at most
+// every 15 s, only after serving a request, so an idle site does no work at all.
+type binaryWatch struct {
+	path    string
+	orig    os.FileInfo
+	next    atomic.Int64
+	fired   atomic.Bool
+	changed chan struct{}
+}
+
+func watchBinary() *binaryWatch {
+	b := &binaryWatch{changed: make(chan struct{})}
+	if p, err := os.Executable(); err == nil {
+		if fi, err := os.Stat(p); err == nil {
+			b.path, b.orig = p, fi
+		}
+	}
+	return b
+}
+
+func (b *binaryWatch) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r)
+		now := time.Now().Unix()
+		if b.orig == nil || now < b.next.Load() {
+			return
+		}
+		b.next.Store(now + 15)
+		if fi, err := os.Stat(b.path); err == nil && !os.SameFile(fi, b.orig) && b.fired.CompareAndSwap(false, true) {
+			close(b.changed)
+		}
+	})
 }

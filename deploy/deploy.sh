@@ -21,11 +21,16 @@ scp -q hub "$REMOTE:$REMOTE_DIR/hub.new"
 scp -q deploy/backup.sh "$REMOTE:$REMOTE_DIR/backup.sh"
 scp -q seed/vending.json "$REMOTE:$REMOTE_DIR/seed/vending.json"
 
-echo "==> installing, seeding and restarting"
-# mv swaps the binary atomically; killing the old process makes Alwaysdata start the new one
-# on the next request.
+echo "==> installing and seeding"
+# mv swaps the binary atomically. SSH cannot see the site's process, so the running hub
+# notices the new file itself after its next request, exits cleanly, and Alwaysdata starts
+# the new binary on the request after that.
 ssh "$REMOTE" "cd '$REMOTE_DIR' && mv hub.new hub && chmod +x hub backup.sh \
-  && DATA_DIR=data ./hub seed seed/vending.json \
-  && (pkill -u \"\$USER\" -x hub || true)"
+  && DATA_DIR=data ./hub seed seed/vending.json"
+
+echo "==> nudging the running hub to restart (about 20 s)"
+# It checks for a new binary at most every 15 s, after serving a request.
+for _ in 1 2; do curl -s -o /dev/null https://prakhar.alwaysdata.net/healthz || true; sleep 16; done
+curl -s -o /dev/null https://prakhar.alwaysdata.net/healthz || true
 
 echo "==> done. Check: curl -s https://prakhar.alwaysdata.net/healthz"

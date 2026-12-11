@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vending/internal/hub"
 )
 
 const adminSecret = "test-admin-secret-0123456789"
@@ -33,8 +35,14 @@ func newHarness(t *testing.T, tweak ...func(*Config)) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
+	limits, err := hub.Open(filepath.Join(t.TempDir(), "hub.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { limits.Close() })
 	h := &harness{t: t, store: store, now: t0}
 	cfg := DefaultConfig()
+	cfg.Limits = limits
 	cfg.Secret = []byte("test-secret-test-secret-test-secret")
 	cfg.AdminSecret = adminSecret
 	cfg.Now = func() time.Time { return h.now }

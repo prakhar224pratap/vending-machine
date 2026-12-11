@@ -357,3 +357,17 @@ func (s *Store) Backup(ctx context.Context, dst string) error {
 	_, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, dst)
 	return err
 }
+
+// Holdings counts what the vending machine keeps that came from visitors (not house slips).
+type Holdings struct {
+	Slips   int64 `json:"slips"`   // visitor slips, every status, with a daily visitor hash
+	Reports int64 `json:"reports"` // one row per report, with the reporter's daily hash
+}
+
+func (s *Store) Holdings(ctx context.Context) (Holdings, error) {
+	var h Holdings
+	err := s.db.QueryRowContext(ctx,
+		`SELECT (SELECT COUNT(*) FROM entries WHERE is_seed = 0), (SELECT COUNT(*) FROM reports)`).
+		Scan(&h.Slips, &h.Reports)
+	return h, err
+}
