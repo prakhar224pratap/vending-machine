@@ -29,6 +29,7 @@
   const saveBtn = $("save"), againBtn = $("again"), reportBtn = $("report");
 
   let token = null;
+  let tokenAt = 0; // when the token arrived; the server refuses one younger than 1.5 s
   let current = null; // { drawn, mine, slot, swappedAt } for the receipt on show
 
   // -- small helpers -------------------------------------------------------
@@ -129,6 +130,7 @@
       if (!res.ok) throw new Error(String(res.status));
       const s = await res.json();
       token = s.form_token;
+      tokenAt = Date.now();
       counterEl.dataset.state = "ok";
       counterEl.textContent = s.total_swaps === 0
         ? "No swaps yet. Yours could be the first."
@@ -148,12 +150,14 @@
     countEl.dataset.over = String(n > MAX);
   }
 
+  // On a phone, focusing the slip opens the keyboard, which covers this message
+  // (it sits below the field). So touch screens get the message scrolled into view instead.
+  const finePointer = window.matchMedia("(pointer: fine)");
   function showError(msg, field) {
     errorEl.textContent = msg;
-    if (field) {
-      field.setAttribute("aria-invalid", "true");
-      field.focus();
-    }
+    if (field) field.setAttribute("aria-invalid", "true");
+    if (field && finePointer.matches) field.focus();
+    else errorEl.scrollIntoView({ behavior: reduceMotion.matches ? "auto" : "smooth", block: "center" });
   }
   function clearError() {
     errorEl.textContent = "";
@@ -188,6 +192,8 @@
     try {
       if (!token) await loadStats();
       if (!token) return showError("The machine is offline right now, so nothing was sent. Try again in a minute.");
+      const young = 1600 - (Date.now() - tokenAt); // a token fetched just now would be "too fast"
+      if (young > 0) await new Promise((r) => setTimeout(r, young));
       const slot = category();
       const res = await fetch(API + "/swap", {
         method: "POST",
