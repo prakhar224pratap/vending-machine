@@ -45,6 +45,11 @@ func TestCheck(t *testing.T) {
 		"off the track":             func(l *Lap) { l.Ghost[10][1] = 4 },
 		"stops short":               func(l *Lap) { l.Ghost = l.Ghost[:len(l.Ghost)-60]; l.LapMs -= 6000 },
 		"odd steering":              func(l *Lap) { l.Ghost[5][2] = 0.5 },
+		"speeds up too fast": func(l *Lap) {
+			for i := 200; i <= 300; i++ {
+				l.Ghost[i][0] += 400 // still under top speed, but 400 units faster in a tenth
+			}
+		},
 	}
 	for name, spoil := range bad {
 		l := lap("sunset-coast", "gt", 52000)
@@ -138,6 +143,13 @@ func TestRoutes(t *testing.T) {
 		t.Fatalf("board: %d %v", code, out)
 	}
 	id := int(laps[0].(map[string]any)["id"].(float64))
+	do("POST", "/game/laps", lap("sunset-coast", "gt", 56000))
+	do("POST", "/game/laps", lap("sunset-coast", "gt", 57000))
+	_, out = do("GET", "/game/board?track=sunset-coast", nil)
+	fastest := out["fastest"].(map[string]any)
+	if gt := fastest["gt"].(map[string]any); len(fastest) != 2 || gt["lap_ms"] != float64(56000) || gt["rank"] != float64(2) {
+		t.Fatalf("fastest per car: %v", fastest)
+	}
 	if code, out := do("GET", "/game/ghost/"+strconv.Itoa(id), nil); code != 200 || len(out["ghost"].([]any)) != 550 {
 		t.Fatalf("ghost: %d", code)
 	}

@@ -37,7 +37,7 @@ const (
 
 // Register mounts the routes under prefix (the hub uses /game):
 //
-//	GET  /game/board?track=sunset-coast   the 10 fastest laps, without replays
+//	GET  /game/board?track=sunset-coast   the 10 fastest laps and each car's fastest, without replays
 //	GET  /game/ghost/{id}                 one lap with its replay, to race against
 //	POST /game/laps                       {track, car, initials, lap_ms, ghost}
 func (s *Server) Register(mux *http.ServeMux, prefix string) {
@@ -75,8 +75,13 @@ func (s *Server) handleBoard(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	fastest, err := s.cfg.Store.Fastest(r.Context(), track)
+	if err != nil {
+		fail(w, err)
+		return
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"track": track, "laps": board, "kept": total, "keeps": Keep})
+	writeJSON(w, http.StatusOK, map[string]any{"track": track, "laps": board, "fastest": fastest, "kept": total, "keeps": Keep})
 }
 
 func (s *Server) handleGhost(w http.ResponseWriter, r *http.Request) {

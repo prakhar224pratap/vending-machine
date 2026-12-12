@@ -22,18 +22,21 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Track lengths in road units, and each car's top speed in units a second. They must
-// match js/track.js and js/config.js in the game; its test/lap.test.js checks they agree.
+// Track lengths in road units, and each car's top speed and acceleration in units a second
+// (and a second squared). They must match js/track.js and js/config.js in the game; its
+// test/lap.test.js checks they agree.
 var Tracks = map[string]int{
 	"sunset-coast": 520000,
 	"neon-coast":   560000,
 }
 
-var Cars = map[string]float64{
-	"hatch": 11000,
-	"rally": 12000,
-	"gt":    13000,
-	"aero":  14000,
+type Car struct{ Top, Accel float64 }
+
+var Cars = map[string]Car{
+	"hatch": {Top: 11000, Accel: 2600},
+	"rally": {Top: 12000, Accel: 3000},
+	"gt":    {Top: 13000, Accel: 3300},
+	"aero":  {Top: 14000, Accel: 3700},
 }
 
 const (
@@ -83,10 +86,11 @@ func (l *Lap) Check() error {
 	if !ok {
 		return ErrTrack
 	}
-	top, ok := Cars[l.Car]
+	car, ok := Cars[l.Car]
 	if !ok {
 		return ErrCar
 	}
+	top := car.Top
 	l.Initials = strings.ToUpper(strings.TrimSpace(l.Initials))
 	if !initialsRe.MatchString(l.Initials) || blocked[l.Initials] {
 		return ErrInitials
@@ -100,13 +104,20 @@ func (l *Lap) Check() error {
 		return fmt.Errorf("%w: %d samples for %d ms", ErrReplay, n, l.LapMs)
 	}
 	step := top / SampleHz * speedSlack
+	// from one tenth of a second to the next, a step can grow by what the engine adds in a
+	// tenth (accel / 100 units), plus slack for uneven frames and 3 units for rounding
+	growth := car.Accel/SampleHz/SampleHz*speedSlack + 3
 	for i, s := range l.Ghost {
 		if s[0] < 0 || s[0] > float64(length) || s[1] < -2.5 || s[1] > 2.5 || (s[2] != -1 && s[2] != 0 && s[2] != 1) {
 			return fmt.Errorf("%w: sample %d is off the track", ErrReplay, i)
 		}
 		if i > 0 {
-			if dz := s[0] - l.Ghost[i-1][0]; dz < 0 || dz > step {
+			dz := s[0] - l.Ghost[i-1][0]
+			if dz < 0 || dz > step {
 				return fmt.Errorf("%w: sample %d moves %.0f units", ErrReplay, i, dz)
+			}
+			if i > 1 && dz-(l.Ghost[i-1][0]-l.Ghost[i-2][0]) > growth {
+				return fmt.Errorf("%w: sample %d speeds up faster than the car can", ErrReplay, i)
 			}
 		}
 	}
@@ -212,6 +223,29 @@ func (s *Store) Board(ctx context.Context, track string, n int) ([]Entry, int, e
 		return nil, 0, err
 	}
 	return out, total, rows.Err()
+}
+
+// Fastest returns each car's fastest lap on a track, with its rank among all the track's
+// laps, so the game can offer a ghost in the car you drive.
+func (s *Store) Fastest(ctx context.Context, track string) (map[string]Entry, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT l.id, l.initials, l.car, l.lap_ms,
+		       (SELECT count(*) FROM laps f WHERE f.track = l.track AND (f.lap_ms < l.lap_ms OR (f.lap_ms = l.lap_ms AND f.id <= l.id)))
+		FROM laps l
+		WHERE l.track = ? AND l.id = (SELECT id FROM laps c WHERE c.track = l.track AND c.car = l.car ORDER BY lap_ms, id LIMIT 1)`, track)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]Entry{}
+	for rows.Next() {
+		var e Entry
+		if err := rows.Scan(&e.ID, &e.Initials, &e.Car, &e.LapMs, &e.Rank); err != nil {
+			return nil, err
+		}
+		out[e.Car] = e
+	}
+	return out, rows.Err()
 }
 
 // Ghost returns one lap with its replay.
