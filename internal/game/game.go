@@ -23,7 +23,7 @@ import (
 )
 
 // Track lengths in road units, and each car's top speed in units a second. They must
-// match tracks.js and cars.js in the game; the game's tests print them.
+// match js/track.js and js/config.js in the game; its test/lap.test.js checks they agree.
 var Tracks = map[string]int{
 	"sunset-coast": 520000,
 	"neon-coast":   560000,
