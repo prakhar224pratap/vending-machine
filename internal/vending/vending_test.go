@@ -457,7 +457,14 @@ func TestSeedIsIdempotentAndBackupWorks(t *testing.T) {
 		t.Fatal("bad category accepted")
 	}
 	dst := filepath.Join(t.TempDir(), "copy.db")
+	os.WriteFile(dst+".tmp", []byte("left by a crashed run"), 0o600) // VACUUM INTO would refuse this
 	if err := h.store.Backup(context.Background(), dst); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dst + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("the checked copy keeps no .tmp behind: %v", err)
+	}
+	if err := h.store.Healthy(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	copyStore, err := Open(dst)

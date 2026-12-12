@@ -29,6 +29,7 @@ import (
 	"vending/internal/hub"
 	"vending/internal/portfolio"
 	"vending/internal/vending"
+	"vending/internal/watchdog"
 )
 
 func main() {
@@ -57,8 +58,10 @@ func run(args []string) error {
 			return backup(store, args[1:])
 		case "sweep":
 			return sweepDrops(filepath.Join(dataDir, "portfolio.db"))
+		case "ping-phone":
+			return pingPhone(dataDir)
 		default:
-			return fmt.Errorf("unknown command %q (want: seed, backup, sweep, or nothing to serve)", args[0])
+			return fmt.Errorf("unknown command %q (want: seed, backup, sweep, ping-phone, or nothing to serve)", args[0])
 		}
 	}
 	return serve(store, dataDir)
@@ -116,10 +119,25 @@ func serve(store *vending.Store, dataDir string) error {
 	}
 	defer drops.Close()
 	// whatever fell due while the site slept goes first; from now on, deletions run on time
-	if err := drops.Sweep(context.Background(), time.Now()); err != nil {
+	if _, err := drops.Sweep(context.Background(), time.Now()); err != nil {
 		log.Printf("dead drop: sweep on start: %v", err)
 	}
 	drops.KeepOnTime()
+	// the watchdog's probe (a Convex cron reads it); see internal/watchdog
+	absData, _ := filepath.Abs(dataDir)
+	home := os.Getenv("HOME")
+	if home == "" {
+		home = filepath.Dir(filepath.Dir(absData))
+	}
+	mux.Handle("GET /watchdog", &watchdog.Probe{
+		Home:      home,
+		BackupDir: filepath.Join(filepath.Dir(absData), "backups"),
+		Booted:    time.Now(),
+		Sweep:     drops.Sweep,
+		DBs: map[string]func(context.Context) error{
+			"vending": store.Healthy, "portfolio": drops.Healthy, "hub": h.Healthy,
+		},
+	})
 	portfolio.NewServer(portfolio.Config{
 		Hub:         h,
 		Files:       []string{hubPath, filepath.Join(dataDir, "vending.db"), portPath},
@@ -145,7 +163,7 @@ func serve(store *vending.Store, dataDir string) error {
 	addr := net.JoinHostPort(env("IP", "127.0.0.1"), env("PORT", "8080"))
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           h.Track(upgrade.wrap(logRequests(cors(origins, mux)))),
+		Handler:           quietProbe(h.Track, upgrade.wrap(logRequests(cors(origins, mux)))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -174,7 +192,7 @@ func serve(store *vending.Store, dataDir string) error {
 	defer cancel()
 	log.Print("shutting down")
 	err = srv.Shutdown(shutdown)
-	if serr := drops.Sweep(shutdown, time.Now()); serr != nil {
+	if _, serr := drops.Sweep(shutdown, time.Now()); serr != nil {
 		log.Printf("dead drop: sweep on stop: %v", serr)
 	}
 	if serr := h.Stop(context.Background(), time.Now()); serr != nil {
@@ -242,6 +260,36 @@ func backup(store *vending.Store, args []string) error {
 	return nil
 }
 
+// quietProbe leaves the watchdog's probe out of the request counts and idle time that
+// wake shows visitors: those should describe people, not a monitor. The probe still wakes
+// the site (that is the point: it tests the cold start) and still lets a new binary in.
+func quietProbe(track func(http.Handler) http.Handler, next http.Handler) http.Handler {
+	tracked := track(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/watchdog" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		tracked.ServeHTTP(w, r)
+	})
+}
+
+// pingPhone sends one test push the way a dead-drop notification goes (through the relay
+// on Convex when one is set up). A weekly Scheduled task runs it, so the whole chain
+// Alwaysdata -> relay -> ntfy -> phone is proven; a failure exits non-zero and Alwaysdata
+// mails the error.
+func pingPhone(dataDir string) error {
+	send := phoneSender(dataDir)
+	if send == nil {
+		return errors.New("no phone push is set up in " + dataDir)
+	}
+	if err := send("Weekly test from the hub", "Alwaysdata can still reach your phone. Nothing to do.", ""); err != nil {
+		return err
+	}
+	fmt.Println("test push sent")
+	return nil
+}
+
 // sweepDrops runs the dead drop's deletions once and exits. backup.sh calls it nightly, for
 // whatever falls due while the site sleeps (a pinned message, the 14-day expiry).
 func sweepDrops(path string) error {
@@ -250,10 +298,11 @@ func sweepDrops(path string) error {
 		return err
 	}
 	defer drops.Close()
-	if err := drops.Sweep(context.Background(), time.Now()); err != nil {
+	n, err := drops.Sweep(context.Background(), time.Now())
+	if err != nil {
 		return err
 	}
-	fmt.Println("dead drop swept")
+	fmt.Printf("dead drop swept (%d changed)\n", n)
 	return nil
 }
 
@@ -370,6 +419,20 @@ func (b *binaryWatch) wrap(next http.Handler) http.Handler {
 // (mode 600), not environment variables, because Alwaysdata copies a site's environment
 // into its site log.
 func phonePush(dataDir string) func(title, msg, click string) {
+	send := phoneSender(dataDir)
+	if send == nil {
+		return nil
+	}
+	return func(title, msg, click string) {
+		if err := send(title, msg, click); err != nil {
+			log.Printf("%v; the message is still in the drop", err)
+		}
+	}
+}
+
+// phoneSender returns a function that pings my phone, trying twice, or nil if nothing is
+// set up.
+func phoneSender(dataDir string) func(title, msg, click string) error {
 	read := func(name string) string {
 		b, _ := os.ReadFile(filepath.Join(dataDir, name))
 		return strings.TrimSpace(string(b))
@@ -419,15 +482,14 @@ func phonePush(dataDir string) func(title, msg, click string) {
 		resp.Body.Close()
 		return resp.StatusCode, nil
 	}
-	return func(title, msg, click string) {
+	return func(title, msg, click string) error {
 		for attempt := 1; ; attempt++ {
 			status, err := send(title, msg, click)
 			if err == nil && status < 300 {
-				return
+				return nil
 			}
 			if attempt == 2 {
-				log.Printf("phone push failed twice (status %d, %v); the message is still in the drop", status, err)
-				return
+				return fmt.Errorf("phone push failed twice (status %d, %v)", status, err)
 			}
 			time.Sleep(20 * time.Second)
 		}

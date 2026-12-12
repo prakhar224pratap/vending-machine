@@ -417,7 +417,7 @@ func TestNextDueMirrorsTheSweep(t *testing.T) {
 		t.Fatalf("read message: due %v, want %v (ten minutes after the read; the pinned one waits)", at, want)
 	}
 	// a sweep exactly at the due moment removes it, so the timer never loops
-	if err := d.store.Sweep(ctx, at); err != nil {
+	if _, err := d.store.Sweep(ctx, at); err != nil {
 		t.Fatal(err)
 	}
 	at, _, _ = d.store.NextDue(ctx)

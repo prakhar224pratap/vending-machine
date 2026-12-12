@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -90,6 +91,10 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("add kept_until: %w", err)
 	}
+	// owner-only, as a second wall behind the home folder's own permissions
+	for _, f := range []string{path, path + "-wal", path + "-shm"} {
+		os.Chmod(f, 0o600)
+	}
 	return &Store{db: db}, nil
 }
 
@@ -103,9 +108,10 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
-// Sweep does the deleting now, whatever else is happening.
-func (s *Store) Sweep(ctx context.Context, now time.Time) error {
-	return s.tx(ctx, now, func(*sql.Tx) error { return nil })
+// Sweep does the deleting now, whatever else is happening, and says how many rows it
+// changed.
+func (s *Store) Sweep(ctx context.Context, now time.Time) (int64, error) {
+	return s.txCount(ctx, now, func(*sql.Tx) error { return nil })
 }
 
 // KeepOnTime turns on the deletion timer. Only the running hub does this; tests and the
@@ -163,7 +169,7 @@ func (s *Store) plan() {
 	s.timer = time.AfterFunc(wait, func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := s.Sweep(ctx, time.Now()); err != nil {
+		if _, err := s.Sweep(ctx, time.Now()); err != nil {
 			log.Printf("dead drop: timed deletion: %v", err)
 		}
 	})
@@ -186,8 +192,9 @@ func TicketHash(ticket string) []byte {
 
 // sweep does the deleting the promises above describe. It runs at the start of every
 // dead-drop request instead of on a timer, so a sleeping site does nothing.
-func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) error {
+func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) (int64, error) {
 	n := now.Unix()
+	var changed int64
 	grace, unread, tomb := n-int64(Grace.Seconds()), n-int64(UnreadTTL.Seconds()), n-int64(TombstoneTTL.Seconds())
 	for _, q := range []struct {
 		sql  string
@@ -199,30 +206,62 @@ func (s *Store) sweep(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		{`DELETE FROM drops WHERE reply IS NOT NULL AND collected_at IS NULL AND replied_at <= ?`, []any{unread}},
 		{`DELETE FROM drops WHERE COALESCE(collected_at, replied_at, read_at, created_at) <= ?`, []any{tomb}},
 	} {
-		if _, err := tx.ExecContext(ctx, q.sql, q.args...); err != nil {
-			return err
+		res, err := tx.ExecContext(ctx, q.sql, q.args...)
+		if err != nil {
+			return 0, err
 		}
+		n, _ := res.RowsAffected()
+		changed += n
 	}
-	return nil
+	return changed, nil
 }
 
 func (s *Store) tx(ctx context.Context, now time.Time, fn func(*sql.Tx) error) error {
+	_, err := s.txCount(ctx, now, fn)
+	return err
+}
+
+// txCount runs fn after the sweep, in one transaction, and returns how many rows the
+// sweep changed.
+func (s *Store) txCount(ctx context.Context, now time.Time, fn func(*sql.Tx) error) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
-	if err := s.sweep(ctx, tx, now); err != nil {
-		return err
+	swept, err := s.sweep(ctx, tx, now)
+	if err != nil {
+		return 0, err
 	}
 	if err := fn(tx); err != nil {
-		return err
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return 0, err
+	}
+	if swept > 0 {
+		s.truncateLog(ctx)
 	}
 	s.plan()
-	return nil
+	return swept, nil
+}
+
+// truncateLog empties the write-ahead log after a deletion. secure_delete zeroes the page
+// in its new version, but older versions of that page, with the text in them, stay in
+// portfolio.db-wal until a checkpoint; a snapshot of the folder in between would copy
+// them. Best-effort: if a reader is busy, SQLite skips it (busy=1) and the next deletion,
+// or closing the database when the site sleeps, finishes the job.
+func (s *Store) truncateLog(ctx context.Context) {
+	var busy, frames, done int
+	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
+		log.Printf("dead drop: truncate log: %v", err)
+	}
+}
+
+// Healthy proves portfolio.db still opens and reads, for the watchdog.
+func (s *Store) Healthy(ctx context.Context) error {
+	var n int
+	return s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n)
 }
 
 // Put stores a new message under the hash of its ticket.

@@ -84,6 +84,12 @@ func Open(path string) (*Hub, error) {
 
 func (h *Hub) Close() error { return h.db.Close() }
 
+// Healthy proves hub.db still opens and reads, for the watchdog.
+func (h *Hub) Healthy(ctx context.Context) error {
+	var n int
+	return h.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n)
+}
+
 // Start records this process starting and works out how the last one ended.
 // Call it once when serving, not for one-off commands like seed or backup.
 func (h *Hub) Start(ctx context.Context, now time.Time) error {
