@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"vending/internal/game"
 	"vending/internal/hub"
 	"vending/internal/portfolio"
 	"vending/internal/vending"
@@ -55,7 +56,7 @@ func run(args []string) error {
 		case "seed":
 			return seed(store, args[1:])
 		case "backup":
-			return backup(store, args[1:])
+			return backup(store, filepath.Join(dataDir, "game.db"), args[1:])
 		case "sweep":
 			return sweepDrops(filepath.Join(dataDir, "portfolio.db"))
 		case "ping-phone":
@@ -112,6 +113,13 @@ func serve(store *vending.Store, dataDir string) error {
 		w.Write([]byte(`{"ok":true}` + "\n"))
 	})
 	vending.NewServer(store, cfg).Register(mux, "/vending")
+	gamePath := filepath.Join(dataDir, "game.db")
+	laps, err := game.Open(gamePath)
+	if err != nil {
+		return err
+	}
+	defer laps.Close()
+	game.NewServer(game.Config{Store: laps, Hub: h, Secret: secret, TrustProxy: cfg.TrustProxy}).Register(mux, "/game")
 	portPath := filepath.Join(dataDir, "portfolio.db")
 	drops, err := portfolio.OpenStore(portPath)
 	if err != nil {
@@ -135,12 +143,12 @@ func serve(store *vending.Store, dataDir string) error {
 		Booted:    time.Now(),
 		Sweep:     drops.Sweep,
 		DBs: map[string]func(context.Context) error{
-			"vending": store.Healthy, "portfolio": drops.Healthy, "hub": h.Healthy,
+			"vending": store.Healthy, "portfolio": drops.Healthy, "hub": h.Healthy, "game": laps.Healthy,
 		},
 	})
 	portfolio.NewServer(portfolio.Config{
 		Hub:         h,
-		Files:       []string{hubPath, filepath.Join(dataDir, "vending.db"), portPath},
+		Files:       []string{hubPath, filepath.Join(dataDir, "vending.db"), portPath, gamePath},
 		Secret:      secret,
 		AdminSecret: cfg.AdminSecret,
 		TrustProxy:  cfg.TrustProxy,
@@ -150,9 +158,14 @@ func serve(store *vending.Store, dataDir string) error {
 		Push:        phonePush(dataDir),
 		Holdings: func(ctx context.Context, _ time.Time) ([]portfolio.Holding, error) {
 			v, err := store.Holdings(ctx)
+			if err != nil {
+				return nil, err
+			}
+			n, err := laps.Count(ctx)
 			return []portfolio.Holding{
 				{What: "vending slips people fed in, with a scrambled daily code", Rows: v.Slips, Kept: "until I hide them"},
 				{What: "vending reports, with a scrambled daily code", Rows: v.Reports, Kept: "kept with the slip"},
+				{What: "racing laps: three initials, a car, a time and the lap's path", Rows: n, Kept: "while among the 50 fastest on their track"},
 			}, err
 		},
 	}).Register(mux, "/portfolio")
@@ -245,15 +258,28 @@ func seed(store *vending.Store, args []string) error {
 	return nil
 }
 
-func backup(store *vending.Store, args []string) error {
+// backup copies the databases worth keeping: vending.db and game.db. Not portfolio.db (the
+// dead drop promises to delete) and not hub.db (rate limits, gone in a day anyway).
+func backup(store *vending.Store, gamePath string, args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: hub backup <dir>")
 	}
 	if err := os.MkdirAll(args[0], 0o700); err != nil {
 		return err
 	}
-	dst := filepath.Join(args[0], "vending-"+time.Now().In(vending.IST).Format("2006-01-02-150405")+".db")
+	stamp := time.Now().In(vending.IST).Format("2006-01-02-150405")
+	dst := filepath.Join(args[0], "vending-"+stamp+".db")
 	if err := store.Backup(context.Background(), dst); err != nil {
+		return err
+	}
+	fmt.Println("backed up to", dst)
+	laps, err := game.Open(gamePath)
+	if err != nil {
+		return err
+	}
+	defer laps.Close()
+	dst = filepath.Join(args[0], "game-"+stamp+".db")
+	if err := laps.Backup(context.Background(), dst); err != nil {
 		return err
 	}
 	fmt.Println("backed up to", dst)

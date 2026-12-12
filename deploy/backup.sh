@@ -5,5 +5,5 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 DATA_DIR=data ./hub sweep # the dead drop deletes what fell due while the site slept
 DATA_DIR=data ./hub backup backups
-find backups -name 'vending-*.db' -mtime +30 -delete
+find backups -name '*.db' -mtime +30 -delete
 find backups -name '*.tmp' -delete # a copy that never passed its check
