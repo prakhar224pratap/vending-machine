@@ -8,7 +8,9 @@ import (
 	"encoding/base32"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -54,7 +56,20 @@ CREATE TABLE IF NOT EXISTS drops (
 );
 `
 
-type Store struct{ db *sql.DB }
+type Store struct {
+	db *sql.DB
+
+	// On time: the site only runs while it serves requests, so deleting "ten minutes after
+	// I read it" cannot wait for the next visitor. After each dead-drop request the store
+	// sets one timer for the next deletion that falls due; the process stays up well past
+	// ten minutes after a request, so those deletions happen on the minute. Anything due
+	// later (a pinned message, the 14-day expiry) runs when the hub starts or stops, and
+	// nightly from backup.sh (hub sweep).
+	mu     sync.Mutex
+	onTime bool
+	timer  *time.Timer
+	closed bool
+}
 
 // OpenStore opens portfolio.db. secure_delete overwrites deleted text on disk instead of
 // leaving it in free pages. It is never included in backups: a backup would keep what
@@ -78,7 +93,81 @@ func OpenStore(path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	if s.timer != nil {
+		s.timer.Stop()
+	}
+	s.mu.Unlock()
+	return s.db.Close()
+}
+
+// Sweep does the deleting now, whatever else is happening.
+func (s *Store) Sweep(ctx context.Context, now time.Time) error {
+	return s.tx(ctx, now, func(*sql.Tx) error { return nil })
+}
+
+// KeepOnTime turns on the deletion timer. Only the running hub does this; tests and the
+// one-shot commands do not.
+func (s *Store) KeepOnTime() {
+	s.mu.Lock()
+	s.onTime = true
+	s.mu.Unlock()
+	s.plan()
+}
+
+// NextDue is the moment the next deletion falls due: each condition is the mirror of a
+// line in sweep, so a sweep at that moment always removes it.
+func (s *Store) NextDue(ctx context.Context) (time.Time, bool, error) {
+	g, u := int64(Grace.Seconds()), int64(UnreadTTL.Seconds())
+	var at sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MIN(t) FROM (
+		SELECT MAX(read_at + ?, COALESCE(kept_until, 0)) AS t FROM drops WHERE body IS NOT NULL AND read_at IS NOT NULL
+		UNION ALL SELECT collected_at + ? FROM drops WHERE reply IS NOT NULL AND collected_at IS NOT NULL
+		UNION ALL SELECT created_at + ? FROM drops WHERE read_at IS NULL
+		UNION ALL SELECT replied_at + ? FROM drops WHERE reply IS NOT NULL AND collected_at IS NULL)`, g, g, u, u).Scan(&at)
+	if err != nil || !at.Valid {
+		return time.Time{}, false, err
+	}
+	return time.Unix(at.Int64, 0), true, nil
+}
+
+func (s *Store) plan() {
+	s.mu.Lock()
+	on := s.onTime && !s.closed
+	s.mu.Unlock()
+	if !on {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	at, ok, err := s.NextDue(ctx)
+	if err != nil {
+		log.Printf("dead drop: plan deletion: %v", err)
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if !ok || s.closed {
+		return
+	}
+	wait := time.Until(at) + time.Second
+	if wait < 5*time.Second {
+		wait = 5 * time.Second // never a tight loop, whatever the clock says
+	}
+	s.timer = time.AfterFunc(wait, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.Sweep(ctx, time.Now()); err != nil {
+			log.Printf("dead drop: timed deletion: %v", err)
+		}
+	})
+}
 
 // NewTicket returns a 26-character ticket (128 random bits) and the hash that is stored.
 func NewTicket() (string, []byte, error) {
@@ -129,7 +218,11 @@ func (s *Store) tx(ctx context.Context, now time.Time, fn func(*sql.Tx) error) e
 	if err := fn(tx); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.plan()
+	return nil
 }
 
 // Put stores a new message under the hash of its ticket.

@@ -35,7 +35,7 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 You need Go 1.24 or newer (`sudo apt install golang-go`).
 
 ```bash
-go test ./...                        # 27 tests
+go test ./...                        # 29 tests
 go build -o hub ./cmd/hub
 DATA_DIR=data ./hub seed seed/vending.json
 DATA_DIR=data ./hub                  # API on http://127.0.0.1:8080
@@ -70,7 +70,7 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
      - `DATA_DIR=/home/prakhar/vending/data`
      - `ALLOWED_ORIGINS=https://prakhar224pratap.github.io`
    - Leave the idle time at the default 30 minutes. The site sleeps when nobody visits and wakes on the next request.
-3. **Backups** (one time): in **Advanced → Scheduled tasks**, run `/home/prakhar/vending/backup.sh` daily, at 03:00 for example. It keeps 30 days of copies in `~/vending/backups`; Alwaysdata's own backups only cover 3 days.
+3. **Backups** (one time): in **Advanced → Scheduled tasks**, run `/home/prakhar/vending/backup.sh` daily (set up for 22:30 server time, 03:00 IST). It first runs `hub sweep` for the dead drop (see below), then keeps 30 days of copies of `vending.db` in `~/vending/backups`; Alwaysdata's own backups only cover 3 days.
 4. **Check:** `curl -s https://prakhar.alwaysdata.net/vending/stats`
 
 ### 2. GitHub Pages (the page)
@@ -96,6 +96,8 @@ New messages ping my phone with the length only, never the text. ntfy.sh refuses
 - `~/.config/vending-machine/push-relay`: the relay URL and its secret, two lines. `deploy.sh` copies it to `DATA_DIR/push-relay` (mode 600; a file, not an environment variable, because Alwaysdata copies a site's environment into its site log).
 - Convex settings: `RELAY_SECRET` (the same secret) and `RELAY_NTFY_TOPIC` (the topic, also in `~/.config/vending-machine/ntfy-topic`). Subscribe to that topic in the ntfy app.
 - Without a relay file, the hub falls back to `DATA_DIR/ntfy-topic` (and an optional `ntfy-token`) and pushes to ntfy.sh directly. A failed push is retried once after 20 s; the message stays in the drop either way.
+
+**When the dead drop deletes.** Alwaysdata runs the hub only while it serves requests and stops it after about 30 idle minutes, so the deleting cannot wait for the next visitor. After every dead-drop request the store sets one timer for the next deletion that falls due, so a read message or a collected reply is deleted ten minutes later on the minute (the hub is still up then). Whatever falls due while the site sleeps, such as a pinned message's day running out or the 14-day expiry, is deleted when the hub next starts or stops, and every night by `hub sweep` from `backup.sh`: at most a day late, never early.
 
 `portfolio.db` uses SQLite's `secure_delete`, so deleted text is overwritten on disk, and `backup.sh` deliberately leaves it out: a backup would keep what the dead drop promises to delete. Alwaysdata's own nightly backups of the home folder (kept 3 days) can still hold a copy, and the page says so.
 

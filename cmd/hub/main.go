@@ -55,8 +55,10 @@ func run(args []string) error {
 			return seed(store, args[1:])
 		case "backup":
 			return backup(store, args[1:])
+		case "sweep":
+			return sweepDrops(filepath.Join(dataDir, "portfolio.db"))
 		default:
-			return fmt.Errorf("unknown command %q (want: seed, backup, or nothing to serve)", args[0])
+			return fmt.Errorf("unknown command %q (want: seed, backup, sweep, or nothing to serve)", args[0])
 		}
 	}
 	return serve(store, dataDir)
@@ -113,6 +115,11 @@ func serve(store *vending.Store, dataDir string) error {
 		return err
 	}
 	defer drops.Close()
+	// whatever fell due while the site slept goes first; from now on, deletions run on time
+	if err := drops.Sweep(context.Background(), time.Now()); err != nil {
+		log.Printf("dead drop: sweep on start: %v", err)
+	}
+	drops.KeepOnTime()
 	portfolio.NewServer(portfolio.Config{
 		Hub:         h,
 		Files:       []string{hubPath, filepath.Join(dataDir, "vending.db"), portPath},
@@ -167,6 +174,9 @@ func serve(store *vending.Store, dataDir string) error {
 	defer cancel()
 	log.Print("shutting down")
 	err = srv.Shutdown(shutdown)
+	if serr := drops.Sweep(shutdown, time.Now()); serr != nil {
+		log.Printf("dead drop: sweep on stop: %v", serr)
+	}
 	if serr := h.Stop(context.Background(), time.Now()); serr != nil {
 		log.Printf("record stop: %v", serr)
 	}
@@ -229,6 +239,21 @@ func backup(store *vending.Store, args []string) error {
 		return err
 	}
 	fmt.Println("backed up to", dst)
+	return nil
+}
+
+// sweepDrops runs the dead drop's deletions once and exits. backup.sh calls it nightly, for
+// whatever falls due while the site sleeps (a pinned message, the 14-day expiry).
+func sweepDrops(path string) error {
+	drops, err := portfolio.OpenStore(path)
+	if err != nil {
+		return err
+	}
+	defer drops.Close()
+	if err := drops.Sweep(context.Background(), time.Now()); err != nil {
+		return err
+	}
+	fmt.Println("dead drop swept")
 	return nil
 }
 

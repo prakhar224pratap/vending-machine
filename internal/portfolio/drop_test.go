@@ -3,6 +3,7 @@ package portfolio
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -388,4 +389,69 @@ func TestKeepPinsAMessageForADay(t *testing.T) {
 	if code, _ := d.do("POST", lead+"/read", "", nil, true); code != 409 {
 		t.Fatalf("pinned message should be gone after a day: %d", code)
 	}
+}
+
+func TestNextDueMirrorsTheSweep(t *testing.T) {
+	d := newDropHarness(t)
+	ctx := context.Background()
+	if _, ok, err := d.store.NextDue(ctx); err != nil || ok {
+		t.Fatalf("an empty drop has nothing due: %v %v", ok, err)
+	}
+	d.send("1.1.1.1", "first, read and pinned")
+	d.send("2.2.2.2", "second, read only")
+	var created int64
+	if err := d.store.db.QueryRow(`SELECT MIN(created_at) FROM drops`).Scan(&created); err != nil {
+		t.Fatal(err)
+	}
+	at, ok, _ := d.store.NextDue(ctx)
+	if !ok || !at.Equal(time.Unix(created, 0).Add(UnreadTTL)) {
+		t.Fatalf("unread: due %v, want the 14-day expiry", at)
+	}
+	pinnedRead := d.now
+	d.do("POST", "/portfolio/admin/drops/1/read", "", nil, true)
+	d.do("POST", "/portfolio/admin/drops/1/keep", "", nil, true)
+	d.now = d.now.Add(time.Minute)
+	d.do("POST", "/portfolio/admin/drops/2/read", "", nil, true)
+	at, _, _ = d.store.NextDue(ctx)
+	if want := d.now.Add(Grace); !at.Equal(time.Unix(want.Unix(), 0)) {
+		t.Fatalf("read message: due %v, want %v (ten minutes after the read; the pinned one waits)", at, want)
+	}
+	// a sweep exactly at the due moment removes it, so the timer never loops
+	if err := d.store.Sweep(ctx, at); err != nil {
+		t.Fatal(err)
+	}
+	at, _, _ = d.store.NextDue(ctx)
+	if want := pinnedRead.Add(KeepFor); !at.Equal(time.Unix(want.Unix(), 0)) {
+		t.Fatalf("after the sweep: due %v, want the pin's end %v", at, want)
+	}
+}
+
+func TestTimerDeletesWithoutAnotherRequest(t *testing.T) {
+	store, err := OpenStore(filepath.Join(t.TempDir(), "portfolio.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	ctx := context.Background()
+	h := TicketHash("timer-test-ticket")
+	// read so long ago that the deletion falls due about a second from now
+	readAt := time.Now().Add(-Grace + time.Second)
+	if err := store.Put(ctx, h, "should vanish on its own", readAt.Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Read(ctx, 1, readAt); err != nil {
+		t.Fatal(err)
+	}
+	store.KeepOnTime()
+	var body sql.NullString
+	for i := 0; i < 80; i++ { // the timer waits at least 5 s; give it up to 8
+		time.Sleep(100 * time.Millisecond)
+		if err := store.db.QueryRow(`SELECT body FROM drops WHERE id = 1`).Scan(&body); err != nil {
+			t.Fatal(err)
+		}
+		if !body.Valid {
+			return
+		}
+	}
+	t.Fatalf("the text is still on disk with no request since: %q", body.String)
 }
