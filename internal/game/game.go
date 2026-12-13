@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -154,12 +153,6 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// Healthy proves game.db still opens and reads, for the watchdog.
-func (s *Store) Healthy(ctx context.Context) error {
-	var n int
-	return s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n)
-}
-
 // Add keeps a checked lap and trims the track to its fastest 50. It returns the lap's
 // rank (1 is fastest), or 0 if it was too slow to keep.
 func (s *Store) Add(ctx context.Context, l Lap, now time.Time) (id int64, rank int, err error) {
@@ -265,27 +258,4 @@ func (s *Store) Count(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM laps`).Scan(&n)
 	return n, err
-}
-
-// Backup writes a checked copy to dst, the same way vending.Store.Backup does.
-func (s *Store) Backup(ctx context.Context, dst string) error {
-	tmp := dst + ".tmp"
-	os.Remove(tmp)
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	check, err := sql.Open("sqlite", "file:"+tmp+"?mode=ro")
-	if err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	var res string
-	err = check.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&res)
-	check.Close()
-	if err != nil || res != "ok" {
-		os.Remove(tmp)
-		return fmt.Errorf("the copy failed its check, so it was removed: %v %s", err, res)
-	}
-	return os.Rename(tmp, dst)
 }

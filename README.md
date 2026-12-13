@@ -16,7 +16,6 @@ A vending machine for small good things. You drop in a song, a quote, a tip, a s
 | `GET /vending/stats` | Total swaps, today's swaps (IST), active slips per slot, and a fresh form token. Counts are cached in memory for 30 s and refreshed after every swap. |
 | `POST /vending/swap` | Validates the slip, stores it and draws a different active slip from the same slot in one transaction. The draw is random, weighted `1/sqrt(served+1)`, so new slips surface fast but nobody can predict the next one. It skips your own slips and the last 30 you've seen (kept in the browser's localStorage). |
 | `POST /vending/report` | One report per visitor per slip per day. Three distinct reporters flag a slip: it stops being drawn but is never deleted. |
-| `GET /watchdog` | For the watchdog (`../watchdog`, a Convex cron every 40 minutes). Runs the dead drop's sweep, reads all three databases, and reports memory, the account's disk total (symlinks such as Alwaysdata's own snapshots are not followed) and the newest verified backup's age and size. No secret: it shows only sizes, ages and "ok". Cached for a minute, and left out of the visitor numbers `wake` shows. Answers 503 if a database or the sweep fails. |
 | `GET /game/board?track=`, `GET /game/ghost/{id}`, `POST /game/laps` | Sunset Apex's leaderboard. A lap is three initials, a car, a time and its ghost (the car's position ten times a second). The hub checks the replay against the track's length and the car's top speed and acceleration before keeping it, and keeps the 50 fastest per track; slower ones are deleted. The board also returns each car's fastest lap, so a player can race a ghost in their own car. 240 reads and 12 laps an hour per visitor. |
 | `GET /portfolio/wake` | For the portfolio's `wake` shell command. Says whether this request woke the sleeping site and how long it slept, how often it woke in the last 30 days, memory and database sizes, and every kind of visitor data the hub keeps, with counts. Stores nothing. |
 | `GET /portfolio/token`, `POST /portfolio/drop`, `POST /portfolio/drop/check` | The portfolio's dead drop (shell commands `send` and `check`). A message waits, unread, until I read it once; its text is deleted 10 minutes later, or 24 hours after that first read if I keep it to answer later. My reply waits until the sender collects it once with their ticket, then is deleted 10 minutes later too. Only a SHA-256 of the 128-bit ticket is stored. Unread messages and uncollected replies go after 14 days, and the last trace of a conversation after 30. A signed form token, a honeypot and 3 messages a day per visitor keep bots out; the drop refuses new messages when 50 are unread. My phone gets a push with the message length only, never the text. |
@@ -60,11 +59,15 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
 | `TRUST_PROXY` | `true` | Read the visitor IP from `X-Real-IP`, which Alwaysdata's proxy sets. `X-Forwarded-For` is ignored: the proxy passes a visitor's own copy through untouched, so it can be forged. |
 | `HUB_SECRET` | generated | Overrides the random secret in `DATA_DIR/secret` that signs form tokens and salts visitor hashes. |
 
+## Backups and monitoring
+
+None of its own, on purpose, to keep the hub asleep when nobody visits. Alwaysdata snapshots the whole home folder every night and keeps 3 days. Check the hub with `curl -s https://prakhar.alwaysdata.net/healthz`.
+
 ## Deploy
 
 ### 1. Alwaysdata (the API)
 
-1. **Upload:** run `deploy/deploy.sh`. It tests, builds a static Linux binary, uploads it with the seed file, `backup.sh` and the admin secret to `~/vending`, and seeds the database. The running hub notices the new binary on its next request and restarts itself. It uses your existing SSH key for `prakhar@ssh-prakhar.alwaysdata.net`.
+1. **Upload:** run `deploy/deploy.sh`. It tests, builds a static Linux binary, uploads it with the seed file and the admin secret to `~/vending`, and seeds the database. The running hub notices the new binary on its next request and restarts itself. It uses your existing SSH key for `prakhar@ssh-prakhar.alwaysdata.net`.
 2. **Site** (one time): in the Alwaysdata admin, go to **Web → Sites** and edit `prakhar.alwaysdata.net`, or add a site on that address.
    - **Type:** User program
    - **Command:** `/home/prakhar/vending/hub`
@@ -73,10 +76,7 @@ When the page is opened from `localhost`, it talks to `http://127.0.0.1:8080`. A
      - `DATA_DIR=/home/prakhar/vending/data`
      - `ALLOWED_ORIGINS=https://prakhar224pratap.github.io`
    - Leave the idle time at the default 30 minutes. The site sleeps when nobody visits and wakes on the next request.
-3. **Scheduled tasks** (one time, in **Advanced → Scheduled tasks**):
-   - **Daily backup:** `/home/prakhar/vending/backup.sh` (set up for 22:30 server time, 03:00 IST). It first runs `hub sweep` for the dead drop (see below), then copies `vending.db` and `game.db` to `~/vending/backups`: the copy is written as `.tmp`, checked with `PRAGMA quick_check`, and only then gets its name, so every `vending-*.db` and `game-*.db` there is whole. It keeps 30 days; Alwaysdata's own backups only cover 3 days.
-   - **Weekly phone test:** `/home/prakhar/vending/ping-phone.sh`. One push down the same path a dead-drop notification takes (Alwaysdata → the relay on Convex → ntfy → the phone). If a hop is broken it exits non-zero and Alwaysdata mails the error.
-4. **Check:** `curl -s https://prakhar.alwaysdata.net/vending/stats`
+3. **Check:** `curl -s https://prakhar.alwaysdata.net/vending/stats`
 
 ### 2. GitHub Pages (the page)
 
@@ -102,9 +102,9 @@ New messages ping my phone with the length only, never the text. ntfy.sh refuses
 - Convex settings: `RELAY_SECRET` (the same secret) and `RELAY_NTFY_TOPIC` (the topic, also in `~/.config/vending-machine/ntfy-topic`). Subscribe to that topic in the ntfy app.
 - Without a relay file, the hub falls back to `DATA_DIR/ntfy-topic` (and an optional `ntfy-token`) and pushes to ntfy.sh directly. A failed push is retried once after 20 s; the message stays in the drop either way.
 
-**When the dead drop deletes.** Alwaysdata runs the hub only while it serves requests and stops it after about 30 idle minutes, so the deleting cannot wait for the next visitor. After every dead-drop request the store sets one timer for the next deletion that falls due, so a read message or a collected reply is deleted ten minutes later on the minute (the hub is still up then). Whatever falls due while the site sleeps, such as a pinned message's day running out or the 14-day expiry, is deleted when the hub next starts or stops, and every night by `hub sweep` from `backup.sh`: at most a day late, never early. After a sweep that deleted anything, the write-ahead log is checkpointed and truncated, so older copies of the deleted text do not linger in `portfolio.db-wal`; `portfolio.db` and its side files are owner-only (`0600`).
+**When the dead drop deletes.** Alwaysdata runs the hub only while it serves requests and stops it after about 30 idle minutes, so the deleting cannot wait for the next visitor. After every dead-drop request the store sets one timer for the next deletion that falls due, so a read message or a collected reply is deleted ten minutes later on the minute (the hub is still up then). Whatever falls due while the site sleeps, such as a pinned message's day running out or the 14-day expiry, is deleted when the hub next starts (before it answers anything) or stops: late if nobody visits for a while, never early, and never readable once due. After a sweep that deleted anything, the write-ahead log is checkpointed and truncated, so older copies of the deleted text do not linger in `portfolio.db-wal`; `portfolio.db` and its side files are owner-only (`0600`).
 
-`portfolio.db` uses SQLite's `secure_delete`, so deleted text is overwritten on disk, and `backup.sh` deliberately leaves it out: a backup would keep what the dead drop promises to delete. Alwaysdata's own nightly backups of the home folder (kept 3 days) can still hold a copy, and the page says so.
+`portfolio.db` uses SQLite's `secure_delete`, so deleted text is overwritten on disk. The hub makes no backups of its own. Alwaysdata's nightly backups of the home folder (kept 3 days) can still hold a copy, and the page says so.
 
 ## Moderation
 

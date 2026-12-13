@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
-	"os"
 	"slices"
 	"time"
 
@@ -351,46 +350,6 @@ func (s *Store) Seed(ctx context.Context, entries []SeedEntry, now time.Time) (i
 		added += int(n)
 	}
 	return added, tx.Commit()
-}
-
-// Backup writes a consistent copy of the live database to dst (which must not exist).
-// Backup writes a consistent copy to dst. It goes to dst+".tmp" first, is opened and
-// checked there, and only a copy that passes gets its real name, so a file without .tmp
-// in the backups folder is always a whole, readable database.
-func (s *Store) Backup(ctx context.Context, dst string) error {
-	tmp := dst + ".tmp"
-	os.Remove(tmp) // VACUUM INTO refuses to overwrite; a crashed run may have left one
-	if _, err := s.db.ExecContext(ctx, `VACUUM INTO ?`, tmp); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	if err := quickCheck(ctx, tmp); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("the copy failed its check, so it was removed: %w", err)
-	}
-	return os.Rename(tmp, dst)
-}
-
-func quickCheck(ctx context.Context, path string) error {
-	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
-	if err != nil {
-		return err
-	}
-	defer db.Close()
-	var res string
-	if err := db.QueryRowContext(ctx, `PRAGMA quick_check`).Scan(&res); err != nil {
-		return err
-	}
-	if res != "ok" {
-		return errors.New(res)
-	}
-	return nil
-}
-
-// Healthy proves the database still opens and reads, for the watchdog.
-func (s *Store) Healthy(ctx context.Context) error {
-	var n int
-	return s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n)
 }
 
 // Holdings counts what the vending machine keeps that came from visitors (not house slips).

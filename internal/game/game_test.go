@@ -103,10 +103,6 @@ func TestKeepsTheFastestFifty(t *testing.T) {
 	if _, _, _, err := s.Ghost(ctx, 99999); !errors.Is(err, ErrNotFound) {
 		t.Fatal("missing ghost")
 	}
-	dst := filepath.Join(t.TempDir(), "copy.db")
-	if err := s.Backup(ctx, dst); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestRoutes(t *testing.T) {

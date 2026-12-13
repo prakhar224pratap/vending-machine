@@ -3,7 +3,6 @@
 //
 //	hub                      serve (IP/PORT from the environment, as Alwaysdata sets them)
 //	hub seed <file.json>     add house entries to the vending machine (safe to re-run)
-//	hub backup <dir>         write a dated, consistent copy of each database into dir
 package main
 
 import (
@@ -30,7 +29,6 @@ import (
 	"vending/internal/hub"
 	"vending/internal/portfolio"
 	"vending/internal/vending"
-	"vending/internal/watchdog"
 )
 
 func main() {
@@ -55,14 +53,8 @@ func run(args []string) error {
 		switch args[0] {
 		case "seed":
 			return seed(store, args[1:])
-		case "backup":
-			return backup(store, filepath.Join(dataDir, "game.db"), args[1:])
-		case "sweep":
-			return sweepDrops(filepath.Join(dataDir, "portfolio.db"))
-		case "ping-phone":
-			return pingPhone(dataDir)
 		default:
-			return fmt.Errorf("unknown command %q (want: seed, backup, sweep, ping-phone, or nothing to serve)", args[0])
+			return fmt.Errorf("unknown command %q (want: seed, or nothing to serve)", args[0])
 		}
 	}
 	return serve(store, dataDir)
@@ -131,21 +123,6 @@ func serve(store *vending.Store, dataDir string) error {
 		log.Printf("dead drop: sweep on start: %v", err)
 	}
 	drops.KeepOnTime()
-	// the watchdog's probe (a Convex cron reads it); see internal/watchdog
-	absData, _ := filepath.Abs(dataDir)
-	home := os.Getenv("HOME")
-	if home == "" {
-		home = filepath.Dir(filepath.Dir(absData))
-	}
-	mux.Handle("GET /watchdog", &watchdog.Probe{
-		Home:      home,
-		BackupDir: filepath.Join(filepath.Dir(absData), "backups"),
-		Booted:    time.Now(),
-		Sweep:     drops.Sweep,
-		DBs: map[string]func(context.Context) error{
-			"vending": store.Healthy, "portfolio": drops.Healthy, "hub": h.Healthy, "game": laps.Healthy,
-		},
-	})
 	portfolio.NewServer(portfolio.Config{
 		Hub:         h,
 		Files:       []string{hubPath, filepath.Join(dataDir, "vending.db"), portPath, gamePath},
@@ -176,7 +153,7 @@ func serve(store *vending.Store, dataDir string) error {
 	addr := net.JoinHostPort(env("IP", "127.0.0.1"), env("PORT", "8080"))
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           quietProbe(h.Track, upgrade.wrap(logRequests(cors(origins, mux)))),
+		Handler:           h.Track(upgrade.wrap(logRequests(cors(origins, mux)))),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -258,80 +235,6 @@ func seed(store *vending.Store, args []string) error {
 	return nil
 }
 
-// backup copies the databases worth keeping: vending.db and game.db. Not portfolio.db (the
-// dead drop promises to delete) and not hub.db (rate limits, gone in a day anyway).
-func backup(store *vending.Store, gamePath string, args []string) error {
-	if len(args) != 1 {
-		return errors.New("usage: hub backup <dir>")
-	}
-	if err := os.MkdirAll(args[0], 0o700); err != nil {
-		return err
-	}
-	stamp := time.Now().In(vending.IST).Format("2006-01-02-150405")
-	dst := filepath.Join(args[0], "vending-"+stamp+".db")
-	if err := store.Backup(context.Background(), dst); err != nil {
-		return err
-	}
-	fmt.Println("backed up to", dst)
-	laps, err := game.Open(gamePath)
-	if err != nil {
-		return err
-	}
-	defer laps.Close()
-	dst = filepath.Join(args[0], "game-"+stamp+".db")
-	if err := laps.Backup(context.Background(), dst); err != nil {
-		return err
-	}
-	fmt.Println("backed up to", dst)
-	return nil
-}
-
-// quietProbe leaves the watchdog's probe out of the request counts and idle time that
-// wake shows visitors: those should describe people, not a monitor. The probe still wakes
-// the site (that is the point: it tests the cold start) and still lets a new binary in.
-func quietProbe(track func(http.Handler) http.Handler, next http.Handler) http.Handler {
-	tracked := track(next)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/watchdog" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		tracked.ServeHTTP(w, r)
-	})
-}
-
-// pingPhone sends one test push the way a dead-drop notification goes (through the relay
-// on Convex when one is set up). A weekly Scheduled task runs it, so the whole chain
-// Alwaysdata -> relay -> ntfy -> phone is proven; a failure exits non-zero and Alwaysdata
-// mails the error.
-func pingPhone(dataDir string) error {
-	send := phoneSender(dataDir)
-	if send == nil {
-		return errors.New("no phone push is set up in " + dataDir)
-	}
-	if err := send("Weekly test from the hub", "Alwaysdata can still reach your phone. Nothing to do.", ""); err != nil {
-		return err
-	}
-	fmt.Println("test push sent")
-	return nil
-}
-
-// sweepDrops runs the dead drop's deletions once and exits. backup.sh calls it nightly, for
-// whatever falls due while the site sleeps (a pinned message, the 14-day expiry).
-func sweepDrops(path string) error {
-	drops, err := portfolio.OpenStore(path)
-	if err != nil {
-		return err
-	}
-	defer drops.Close()
-	n, err := drops.Sweep(context.Background(), time.Now())
-	if err != nil {
-		return err
-	}
-	fmt.Printf("dead drop swept (%d changed)\n", n)
-	return nil
-}
-
 // cors lets the listed GitHub Pages origins call the API from the browser.
 func cors(origins []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -381,7 +284,7 @@ func index(w http.ResponseWriter, r *http.Request) {
 <body style="font:16px/1.5 ui-monospace,monospace;max-width:36rem;margin:3rem auto;padding:0 1rem">
 <h1 style="font-size:1.2rem">API hub</h1>
 <p>Small backend for a few personal projects. Nothing to see here.</p>
-<ul><li><code>/vending</code>: Give One, Get One vending machine</li><li><code>/portfolio</code>: prakhar224pratap.github.io</li><li><code>/healthz</code>: status</li></ul>
+<ul><li><code>/vending</code>: Give One, Get One vending machine</li><li><code>/portfolio</code>: prakhar224pratap.github.io</li><li><code>/game</code>: Sunset Apex</li><li><code>/healthz</code>: status</li></ul>
 </body>`)
 }
 

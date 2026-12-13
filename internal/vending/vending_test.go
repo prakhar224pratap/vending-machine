@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -446,7 +445,7 @@ func TestClientIP(t *testing.T) {
 	}
 }
 
-func TestSeedIsIdempotentAndBackupWorks(t *testing.T) {
+func TestSeedIsIdempotent(t *testing.T) {
 	h := newHarness(t)
 	n1, _ := h.store.Seed(context.Background(), songs, t0)
 	n2, _ := h.store.Seed(context.Background(), songs, t0)
@@ -455,27 +454,6 @@ func TestSeedIsIdempotentAndBackupWorks(t *testing.T) {
 	}
 	if _, err := h.store.Seed(context.Background(), []SeedEntry{{Category: "nope", Body: "x"}}, t0); err == nil {
 		t.Fatal("bad category accepted")
-	}
-	dst := filepath.Join(t.TempDir(), "copy.db")
-	os.WriteFile(dst+".tmp", []byte("left by a crashed run"), 0o600) // VACUUM INTO would refuse this
-	if err := h.store.Backup(context.Background(), dst); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(dst + ".tmp"); !os.IsNotExist(err) {
-		t.Fatalf("the checked copy keeps no .tmp behind: %v", err)
-	}
-	if err := h.store.Healthy(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	copyStore, err := Open(dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer copyStore.Close()
-	var n int
-	copyStore.db.QueryRow(`SELECT COUNT(*) FROM entries`).Scan(&n)
-	if fi, _ := os.Stat(dst); n != 3 || fi.Size() == 0 {
-		t.Fatalf("backup has %d rows", n)
 	}
 }
 

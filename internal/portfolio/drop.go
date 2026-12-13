@@ -64,8 +64,7 @@ type Store struct {
 	// I read it" cannot wait for the next visitor. After each dead-drop request the store
 	// sets one timer for the next deletion that falls due; the process stays up well past
 	// ten minutes after a request, so those deletions happen on the minute. Anything due
-	// later (a pinned message, the 14-day expiry) runs when the hub starts or stops, and
-	// nightly from backup.sh (hub sweep).
+	// later (a pinned message, the 14-day expiry) runs when the hub next starts or stops.
 	mu     sync.Mutex
 	onTime bool
 	timer  *time.Timer
@@ -73,8 +72,7 @@ type Store struct {
 }
 
 // OpenStore opens portfolio.db. secure_delete overwrites deleted text on disk instead of
-// leaving it in free pages. It is never included in backups: a backup would keep what
-// the dead drop promises to delete.
+// leaving it in free pages.
 func OpenStore(path string) (*Store, error) {
 	db, err := sql.Open("sqlite", "file:"+path+
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(ON)")
@@ -256,12 +254,6 @@ func (s *Store) truncateLog(ctx context.Context) {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &frames, &done); err != nil {
 		log.Printf("dead drop: truncate log: %v", err)
 	}
-}
-
-// Healthy proves portfolio.db still opens and reads, for the watchdog.
-func (s *Store) Healthy(ctx context.Context) error {
-	var n int
-	return s.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_master`).Scan(&n)
 }
 
 // Put stores a new message under the hash of its ticket.

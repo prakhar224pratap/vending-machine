@@ -16,10 +16,8 @@ echo "==> building"
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o hub ./cmd/hub
 
 echo "==> uploading to $REMOTE:$REMOTE_DIR"
-ssh "$REMOTE" "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/backups' '$REMOTE_DIR/seed'"
+ssh "$REMOTE" "mkdir -p '$REMOTE_DIR/data' '$REMOTE_DIR/seed'"
 scp -q hub "$REMOTE:$REMOTE_DIR/hub.new"
-scp -q deploy/backup.sh "$REMOTE:$REMOTE_DIR/backup.sh"
-scp -q deploy/ping-phone.sh "$REMOTE:$REMOTE_DIR/ping-phone.sh"
 scp -q seed/vending.json "$REMOTE:$REMOTE_DIR/seed/vending.json"
 if [ -f ~/.config/vending-machine/inbox-key ]; then
   # Opens the phone inbox (the dead drop only), at /portfolio/inbox.
@@ -51,7 +49,7 @@ echo "==> installing and seeding"
 # mv swaps the binary atomically. SSH cannot see the site's process, so the running hub
 # notices the new file itself after its next request, exits cleanly, and Alwaysdata starts
 # the new binary on the request after that.
-ssh "$REMOTE" "cd '$REMOTE_DIR' && mv hub.new hub && chmod +x hub backup.sh ping-phone.sh \
+ssh "$REMOTE" "cd '$REMOTE_DIR' && mv hub.new hub && chmod +x hub \
   && DATA_DIR=data ./hub seed seed/vending.json"
 
 echo "==> nudging the running hub to restart (about 20 s)"
